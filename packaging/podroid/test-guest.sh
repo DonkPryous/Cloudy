@@ -53,6 +53,17 @@ esac
 exit 0
 EOF
 chmod +x "$stub/bin/podman"
+cat > "$stub/bin/awk" <<'EOF'
+#!/bin/sh
+if [ "${2:-}" = /proc/cpuinfo ]; then
+  exec /usr/bin/awk "$1" "$STUB/cpuinfo" "$STUB/controllers" "$STUB/status"
+fi
+exec /usr/bin/awk "$@"
+EOF
+chmod +x "$stub/bin/awk"
+echo 'vendor_id : Native CPU' > "$stub/cpuinfo"
+echo 'cpuset cpu' > "$stub/controllers"
+printf 'Cpus_allowed_list:\t0-3\n' > "$stub/status"
 PATH="$stub/bin:$PATH"; export PATH
 STUB=$stub; export STUB
 CLOUDY_PODROID_SETTLE=0; export CLOUDY_PODROID_SETTLE
@@ -126,6 +137,23 @@ line=$(runsh)
 case "$line" in *" -p 18893:18893/tcp "*"--panel-listen 0.0.0.0:18893") ;; *) fail "panel port and flag: $line" ;; esac
 case "$line" in *--privileged*|*--network*|*--cap-add*|*--publish-all*|*" -P "*) fail "hardening weakened: $line" ;; esac
 echo "ok run.sh publishes only the panel port, and only when enabled"
+
+case "$line" in *" --cpus=2 "*) ;; *) fail "non-UML guest lost its CPU quota";; esac
+echo 'vendor_id : User Mode Linux' > "$stub/cpuinfo"
+for pair in '0-3 0,1' '2,5-8 2,5' '7 7'; do
+  printf 'Cpus_allowed_list:\t%s\n' "${pair% *}" > "$stub/status"
+  line=$(runsh)
+  case "$line" in
+    *" --cpus="*) fail "UML still has a periodic CPU quota" ;;
+    *" --cpuset-cpus ${pair#* } "*) ;;
+    *) fail "UML must use up to two available CPUs" ;;
+  esac
+done
+echo 'cpu memory pids' > "$stub/controllers"
+line=$(runsh)
+case "$line" in *" --cpus=2 "*) ;; *) fail "missing cpuset controller changed the CPU quota";; esac
+echo 'vendor_id : Native CPU' > "$stub/cpuinfo"
+echo "ok run.sh uses CPU affinity on UML when the controller is available"
 
 # 5. panel enable: stop, confirm in the controller tool, recreate with the port. Declining changes nothing.
 paneltool() { printf '%s' "$1" | sh "$src/cloudy-podroid" panel "$2"; }
