@@ -1,0 +1,8 @@
+**
+!Containerfile
+!dist/
+!dist/cloudy-linux-arm64
+!dist/cloudy-net-linux-arm64
+!dist/cloudy-gost-linux-arm64
+!licenses/
+!licenses/**

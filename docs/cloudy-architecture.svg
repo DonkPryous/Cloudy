@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="480" viewBox="0 0 1100 480" role="img" aria-labelledby="title description">
+  <title id="title">Cloudy network architecture</title>
+  <desc id="description">Devices connect through private Cloudflare and WARP, public Cloudflare and WebSocket, or direct LAN and VPS. These paths enter the Cloudy networking engine on Android, which forwards traffic to the Internet. The local owner panel configures and monitors the engine through a separate controller path.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#0a1427"/><stop offset="1" stop-color="#10223b"/>
+    </linearGradient>
+    <linearGradient id="engine" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#12364a"/><stop offset="1" stop-color="#162842"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#a9d7ff" opacity=".12"/></pattern>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#6ae2e7"/></marker>
+    <marker id="mutedArrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#91aac7"/></marker>
+  </defs>
+  <style>
+    text {font-family: "Segoe UI", Arial, sans-serif; fill:#f2f7ff}
+    .title {font-size:35px;font-weight:700}
+    .section {font-size:13px;font-weight:700;letter-spacing:2px;fill:#9bb4d1}
+    .node {font-size:17px;font-weight:700}
+    .body {font-size:14px;fill:#b6cbe3}
+    .small {font-size:12px;fill:#b6cbe3}
+  </style>
+  <rect x="1" y="1" width="1098" height="478" rx="26" fill="url(#background)" stroke="#314863"/>
+  <rect x="1" y="1" width="1098" height="478" rx="26" fill="url(#dots)" stroke="none"/>
+  <text x="38" y="58" class="title">How Cloudy routes traffic</text>
+  <text x="39" y="85" class="body">Three ways in. One proxy and VPN engine on Android.</text>
+  <text x="225" y="113" class="section">CONNECTION PATHS</text>
+  <rect x="507" y="111" width="329" height="320" rx="23" fill="#101e34" stroke="#344f6e"/>
+  <g transform="translate(525 125)" fill="none" stroke="#6ae2e7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></g>
+  <text x="558" y="143" class="section">ANDROID</text>
+  <text x="558" y="165" class="body">Native Termux or Podroid container</text>
+  <g fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M181 258h16q9 0 9-9v-79q0-9 9-9h10M197 258h28M197 258q9 0 9 9v79q0 9 9 9h10" stroke="#7897bc"/>
+    <path d="M453 161h14q14 0 14 14v56q0 14 14 14h55" stroke="#6ae2e7"/>
+    <path d="M453 258h97" stroke="#c6a8ff"/>
+    <path d="M453 355h14q14 0 14-14v-60q0-14 14-14h55" stroke="#ffcf80"/>
+    <path d="M787 258h103" stroke="#6ae2e7" marker-end="url(#arrow)"/>
+    <path d="M655 376h29M747 350v-18q0-9-9-9h-61q-9 0-9-9v-8" stroke="#91aac7" stroke-dasharray="4 5" marker-end="url(#mutedArrow)"/>
+  </g>
+  <rect x="38" y="204" width="143" height="103" rx="17" fill="#112743" stroke="#335171"/>
+  <g transform="translate(55 221)" fill="none" stroke="#8cc8ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="18" height="13" rx="2"/><path d="M7 21h8m-4-5v5"/><rect x="16" y="9" width="7" height="13" rx="1.5" fill="#112743"/></g>
+  <text x="55" y="265" class="node">Your devices</text>
+  <text x="55" y="287" class="small">Apps and VPN clients</text>
+  <rect x="225" y="125" width="228" height="72" rx="15" fill="#12243d" stroke="#2a425f"/><rect x="239" y="142" width="38" height="38" rx="10" fill="#143849" stroke="none"/><g transform="translate(246 149)" fill="none" stroke="#6ae2e7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11.3-1.8A5 5 0 0 0 6 18Z"/></g><text x="287" y="154" class="node">Private Cloudflare</text><text x="287" y="175" class="body">WARP · proxy and VPN</text>
+  <rect x="225" y="222" width="228" height="72" rx="15" fill="#12243d" stroke="#2a425f"/><rect x="239" y="239" width="38" height="38" rx="10" fill="#30294f" stroke="none"/><g transform="translate(246 246)" fill="none" stroke="#c6a8ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11.3-1.8A5 5 0 0 0 6 18Z"/></g><text x="287" y="251" class="node">Public Cloudflare</text><text x="287" y="272" class="body">WebSocket · HTTPS proxy</text>
+  <rect x="225" y="319" width="228" height="72" rx="15" fill="#12243d" stroke="#2a425f"/><rect x="239" y="336" width="38" height="38" rx="10" fill="#3b3040" stroke="none"/><g transform="translate(246 343)" fill="none" stroke="#ffcf80" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="m7 11 10-5M7 13l10 5"/></g><text x="287" y="348" class="node">Direct</text><text x="287" y="369" class="body">LAN or your own VPS</text>
+  <rect x="550" y="203" width="237" height="103" rx="17" fill="url(#engine)" stroke="#407888"/>
+  <rect x="568" y="224" width="40" height="40" rx="11" fill="#19424f" stroke="none"/>
+  <g transform="translate(576 232)" fill="none" stroke="#6ae2e7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></g>
+  <text x="620" y="239" class="node">Networking engine</text>
+  <text x="620" y="263" class="body">Proxy and VPN services</text>
+  <text x="620" y="284" class="small">Access and egress policy</text>
+  <rect x="532" y="350" width="123" height="52" rx="11" fill="#182943" stroke="#334c6a"/>
+  <g transform="translate(542 364)" fill="none" stroke="#b6cbe3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="17" rx="3"/><path d="M2 8h20m-15 8v-3m5 3v-5m5 5v-2"/></g>
+  <text x="574" y="380" class="small">Owner panel</text>
+  <rect x="686" y="350" width="127" height="52" rx="11" fill="#182943" stroke="#334c6a"/>
+  <g transform="translate(696 364)" fill="none" stroke="#b6cbe3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v18m7-18v18m7-18v18"/><path d="M2 9h6m1 6h6m1-8h6"/></g>
+  <text x="728" y="380" class="small">Controller</text>
+  <text x="532" y="418" class="section">LOCAL MANAGEMENT</text>
+  <rect x="893" y="205" width="169" height="103" rx="17" fill="#112743" stroke="#335171"/>
+  <g transform="translate(910 221)" fill="none" stroke="#6ae2e7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></g>
+  <text x="910" y="265" class="node">Internet</text>
+  <text x="910" y="287" class="small">Via the phone network</text>
+  <path d="M39 450h24" stroke="#6ae2e7" stroke-width="2.5"/><path d="M165 450h24" stroke="#91aac7" stroke-width="2.5" stroke-dasharray="4 5"/>
+  <text x="72" y="454" class="small">Client traffic</text><text x="198" y="454" class="small">Management</text>
+</svg>

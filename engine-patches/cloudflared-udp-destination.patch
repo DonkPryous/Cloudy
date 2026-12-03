@@ -1,0 +1,15 @@
+diff --git a/protocol/cloudflare/inbound.go b/protocol/cloudflare/inbound.go
+index 8d3d848..856669f 100644
+--- a/protocol/cloudflare/inbound.go
++++ b/protocol/cloudflare/inbound.go
+@@ -203,7 +203,9 @@ func (d *routerDialer) DialContext(ctx context.Context, network string, destinat
+ func (d *routerDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	input, output := pipe.Pipe()
+ 	routeCtx, connected, closed := d.routeContext(ctx)
+-	routerConn := &routedPacketConn{PacketConn: bufio.NewUnbindPacketConn(output), connected: connected}
++	// Cloudy: the pipe has no remote address, so give each packet the session
++	// destination; otherwise every UDP datagram is routed to ":0" and dropped.
++	routerConn := &routedPacketConn{PacketConn: bufio.NewUnbindPacketConnWithAddr(output, destination), connected: connected}
+ 	go d.router.RoutePacketConnectionEx(routeCtx, routerConn, d.newMetadata(N.NetworkUDP, destination), N.OnceClose(func(it error) {
+ 		closed()
+ 		input.Close()
