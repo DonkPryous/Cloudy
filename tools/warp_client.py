@@ -245,11 +245,20 @@ def connection(path, name):
     version = output(executable, "--version")
     if not re.search(r"^OpenVPN 2\.(?:[7-9]|\d{2,})\.", version, re.M):
         raise ValueError("The OpenVPN 2.7 or later community client is required.")
-    device = [] if windows else ["--dev", name, "--dev-type", "tun"]
+    device = (["--service", f"Global\\Cloudy-Warp-{name}", "0"] if windows
+              else ["--dev", name, "--dev-type", "tun"])
     process = subprocess.Popen([executable, "--config", path, *device], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0)
     try:
+        if windows:
+            started = process_start_time(process.pid)
+            if not started:
+                raise ValueError("OpenVPN exited before its Windows ownership could be recorded.")
+            with (path.parent / "openvpn-process.json").open("x", encoding="ascii") as record:
+                json.dump({"pid": process.pid, "started": started}, record)
+                record.flush()
+                os.fsync(record.fileno())
         yield lambda: process.poll() is None
         if process.poll() is not None:
             raise ValueError("OpenVPN exited before the profile was disconnected.")
@@ -367,6 +376,31 @@ def windows_tunnel_service(name):
     ).strip())
 
 
+def stop_owned_openvpn(directory, name):
+    record = str(directory / "openvpn-process.json").replace("'", "''")
+    signal_exit = (
+        "try { "
+        f"$event = [Threading.EventWaitHandle]::OpenExisting('Global\\Cloudy-Warp-{name}'); "
+        "try { $null = $event.Set() } finally { $event.Dispose() } "
+        "} catch [Threading.WaitHandleCannotBeOpenedException] {} "
+    )
+    return (
+        f"if (Test-Path -LiteralPath '{record}') {{ "
+        f"$identity = Get-Content -Raw -LiteralPath '{record}' | ConvertFrom-Json; "
+        "$child = $null; "
+        "try { $child = [Diagnostics.Process]::GetProcessById([int]$identity.pid) } "
+        "catch [ArgumentException] {} "
+        "if ($child) { "
+        "try { "
+        "$null = $child.Handle; "
+        "if (!$child.HasExited -and $child.StartTime.ToUniversalTime().Ticks -eq [long]$identity.started "
+        "-and $child.MainModule.FileName -ieq 'C:\\Program Files\\OpenVPN\\bin\\openvpn.exe') { " + signal_exit +
+        "if (!$child.WaitForExit(8000)) { $child.Kill(); $child.WaitForExit() } "
+        "} } finally { $child.Dispose() } "
+        "} } else { " + signal_exit + " }"
+    )
+
+
 def remove_windows_session(marker, name, suffix):
     if suffix == ".conf" and windows_tunnel_service(name):
         wg = native("C:/Program Files/WireGuard/wireguard.exe", "WireGuard LLC")
@@ -383,8 +417,11 @@ def remove_windows_session(marker, name, suffix):
         if (not directory.is_dir() or directory.is_symlink()
                 or getattr(directory.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError("The owned Cloudy profile directory is not a real directory.")
+        if suffix == ".ovpn":
+            powershell(stop_owned_openvpn(directory, name) + "; exit 0")
         (directory / (name + suffix)).unlink(missing_ok=True)
         (directory / "stop-dns").unlink(missing_ok=True)
+        (directory / "openvpn-process.json").unlink(missing_ok=True)
         directory.rmdir()
     marker.unlink()
 
@@ -451,9 +488,9 @@ def scoped_dns(link, profile_path, resolver):
     cleanup = remove_dns_rule(label)
     # A detached process owns both creation and removal, including after the console closes.
     # The protected recovery record also covers interrupted setup or a reboot.
-    recover_wg = ""
+    recover_client = f"if ($owner.HasExited) {{ {stop_owned_openvpn(profile_path.parent, name)} }}; "
     if profile_path.suffix == ".conf":
-        recover_wg = (
+        recover_client = (
             f"if ($owner.HasExited -and (Get-Service -Name 'WireGuardTunnel${name}' "
             "-ErrorAction SilentlyContinue)) { & 'C:/Program Files/WireGuard/wireguard.exe' "
             f"/uninstalltunnelservice '{name}' | Out-Null }}; "
@@ -465,7 +502,7 @@ def scoped_dns(link, profile_path, resolver):
         f"Add-DnsClientNrptRule -DisplayName '{label}' -Namespace '.' -NameServers '{resolver}'; "
         f"while (!$owner.HasExited -and !(Test-Path -LiteralPath '{stop_arg}')) "
         "{ Start-Sleep -Milliseconds 250 } "
-        "} finally { " + cleanup + "; " + recover_wg + " }"
+        "} finally { " + cleanup + "; " + recover_client + " }; exit 0"
     )
     guardian = subprocess.Popen(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
