@@ -28,6 +28,8 @@ cloudy-podroid status
 
 **Stop native Termux before running the Podroid installer if they share a Cloudflare tunnel.** The installer starts the container. Stop the container before starting Termux again.
 
+On UML with the CPU affinity controller available, Cloudy runs on up to two of the guest's available CPUs. This lets the connector keep reading packets under load and reduces stalled VPN transfers.
+
 The standalone browser panel is off by default. To use it, run `cloudy-podroid panel enable` and follow its instructions. The Podroid app's port forward exposes the HTTPS login page on your LAN. Verify the certificate fingerprint before signing in. If you use the optional Termux bridge, `cloudy podroid pair` prints the command to run in the guest. Then run `cloudy mode podroid` and `cloudy start` in Termux.
 
 ## Choose a connection path
@@ -57,11 +59,12 @@ To roll back Termux, stop Cloudy, run `cloudy rollback` and start it again. Roll
 | Connection path | Native Termux | Podroid UML |
 | --- | --- | --- |
 | Private HTTP, HTTPS and SOCKS | Verified | Verified |
-| Private OpenVPN TCP | Verified | Verified |
-| Private OpenVPN UDP and WireGuard | Verified | Connections established in testing; bulk downloads stalled. |
+| Private WireGuard and OpenVPN TCP/UDP | Verified | Verified with the Cloudy 0.6.0 launcher |
 | HTTPS over public WebSocket | Verified | Verified on Cloudy 0.4.0. |
 | Direct LAN | Verified | Native Termux only. |
 
 The Podroid WebSocket check covered TLS certificate validation, DNS, a 5 MiB download, a 3 MiB upload, invalid credentials and attempts to reach the management listeners.
+
+The private VPN tests covered the same transfer sizes, plus phone egress, IPv6 confinement, and route and DNS restoration after disconnect. The Windows clients used WARP directly. The Linux clients ran in Docker through a relay on the Windows WARP host.
 
 The VPS relay and browser-based Cloudflare login remain outside the verified paths. A fully unrooted device and lifecycle and soak testing are still pending.
