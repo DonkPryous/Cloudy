@@ -32,7 +32,9 @@ func WarpNativeProfile(p Profile, ep config.Endpoint) (extension, text string, e
 		profile = strings.Replace(profile, "\nwindows-driver wintun\n", "\nsetenv opt windows-driver wintun\n", 1)
 		// OpenVPN uses system tools to configure and remove Windows IPv6 routes.
 		profile = strings.Replace(profile, "\nscript-security 0\n", "\nscript-security 1\n", 1)
-		return ".ovpn", "# Cloudy private WARP profile\npull-filter ignore \"redirect-gateway\"\nredirect-gateway def1 local ipv6\nifconfig-ipv6 fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1\nblock-ipv6\n" + profile, nil
+		// Keep an IPv6-capable client interface even when the IPv4 server advertises 1200.
+		profile = strings.Replace(profile, "\ntun-mtu 1200\n", "\ntun-mtu 1280\n", 1)
+		return ".ovpn", "# Cloudy private WARP profile\npull-filter ignore \"redirect-gateway\"\npull-filter ignore \"tun-mtu\"\nredirect-gateway def1 local ipv6\nifconfig-ipv6 fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1\nblock-ipv6\n" + profile, nil
 	}
 	if p.Service != "wireguard" {
 		return "", "", errors.New("native WARP profiles require WireGuard or OpenVPN")

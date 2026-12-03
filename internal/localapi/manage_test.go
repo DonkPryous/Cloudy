@@ -395,6 +395,9 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 		if tt.ext == ".ovpn" && (!strings.Contains(exported["profile"], "\nscript-security 1\n") || strings.Contains(exported["profile"], "\nscript-security 0\n")) {
 			t.Fatalf("native OpenVPN export for %s must permit built-in network tools", tt.id)
 		}
+		if tt.ext == ".ovpn" && (!strings.Contains(exported["profile"], "\npull-filter ignore \"tun-mtu\"\n") || !strings.Contains(exported["profile"], "\ntun-mtu 1280\n")) {
+			t.Fatalf("native OpenVPN export for %s must preserve the minimum IPv6 interface MTU", tt.id)
+		}
 		if tt.ext == ".conf" {
 			if !strings.Contains(exported["profile"], "\nMTU = 1280\n") {
 				t.Fatal("native WireGuard export must meet the minimum IPv6 interface MTU")

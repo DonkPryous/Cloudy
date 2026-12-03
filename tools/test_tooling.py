@@ -60,6 +60,43 @@ PersistentKeepalive = 5
         self.assertNotEqual(effective_dns([lan, {**tap, "up": True}]), effective_dns([lan]))
         self.assertNotEqual(effective_dns([{**lan, "dns": ("192.0.2.2",)}]), effective_dns([lan]))
 
+    def test_warp_openvpn_preserves_ipv6_mtu(self):
+        fingerprint = ":".join(["AA"] * 32)
+        profile = f'''# Cloudy private WARP profile
+pull-filter ignore "redirect-gateway"
+pull-filter ignore "tun-mtu"
+redirect-gateway def1 local ipv6
+ifconfig-ipv6 fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1
+block-ipv6
+client
+dev tun
+setenv opt windows-driver wintun
+proto tcp-client
+remote 172.30.255.254 11195
+remote-cert-tls server
+peer-fingerprint {fingerprint}
+tun-mtu 1280
+script-security 1
+<ca>
+test
+</ca>
+<cert>
+test
+</cert>
+<key>
+test
+</key>
+<auth-user-pass>
+test
+synthetic-test-credential
+</auth-user-pass>
+'''
+        self.assertEqual(warp_client.profile(profile, ".ovpn"), ("172.30.255.254", "1.1.1.1"))
+        for edited in (profile.replace('pull-filter ignore "tun-mtu"\n', ''),
+                       profile.replace('tun-mtu 1280', 'tun-mtu 1200')):
+            with self.assertRaises(ValueError):
+                warp_client.profile(edited, ".ovpn")
+
     def test_warp_waits_for_endpoint_only_when_requested(self):
         with patch.object(warp_client, "route", return_value=3):
             self.assertFalse(warp_client.verify("172.30.255.254", "10.73.0.1", 7, (), wait_for_warp=True))
