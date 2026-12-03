@@ -348,6 +348,18 @@ func TestClientExportPerTransport(t *testing.T) {
 			t.Fatalf("%s: %s", transport, raw)
 		}
 	}
+	native := filepath.Join(t.TempDir(), "warp.ovpn")
+	if err := c.clientExportFormat(dir, "me-ovpn-udp", native, "direct", "warp-native"); err == nil {
+		t.Fatal("native WARP format accepted a direct profile")
+	}
+	if err := c.clientExportFormat(dir, "me-ovpn-udp", native, "private", "warp-native"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(native)
+	if err != nil || !strings.Contains(string(raw), "redirect-gateway def1 local ipv6\n") ||
+		!strings.Contains(string(raw), "remote "+admin.DefaultVirtualIP+" 11194\n") {
+		t.Fatal("native OpenVPN profile does not preserve the private endpoint or routing flags")
+	}
 	// With the CLI default also in effect after dropping one transport.
 	cfg, _ := loadAll(t, dir)
 	cfg.Transports.Direct.Enabled = false

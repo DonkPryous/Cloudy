@@ -301,6 +301,29 @@ test('export with several transports needs a choice; a wrong password stays in t
   assert.equal((state.dialog as { password: string }).password, '', 'the password is not kept');
 });
 
+test('native WARP export is offered only for private VPN profiles', async () => {
+  const profile = '# Cloudy private WARP profile\n';
+  const { calls, saved } = install({
+    'GET /clients': { body: { clients: [{ id: 'vpn', service: 'wireguard', transports: ['private', 'direct'] }] } },
+    'POST /clients/vpn/export': { body: { extension: '.conf', profile } },
+  });
+  await signedIn();
+  askClient('export', state.clients[0]!);
+  const choose = (id: string, value: string) =>
+    (byId(dialogView(), id)?.props.onchange as (e: unknown) => void)({ target: { value } });
+  choose('dialog-transport', 'private');
+  choose('dialog-format', 'warp-native');
+  choose('dialog-transport', 'direct');
+  assert.equal(byId(dialogView(), 'dialog-format'), undefined);
+  choose('dialog-transport', 'private');
+  choose('dialog-format', 'warp-native');
+  type(dialogView(), 'client-password', 'fresh-owner-fixture');
+  await runClient();
+  assert.equal(mutations(calls).at(-1)?.path, '/clients/vpn/export?transport=private&format=warp-native');
+  assert.equal(saved[0]?.name, 'cloudy-vpn.conf');
+  assert.equal(saved[0]?.text, profile);
+});
+
 test('revoking a client posts the password-verified endpoint and reloads', async () => {
   const { calls } = install({ 'POST /clients/alice/revoke': { body: { completed: true } } });
   await signedIn();
