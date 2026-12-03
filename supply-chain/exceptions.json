@@ -1,0 +1,41 @@
+{
+ "schema": 1,
+ "exceptions": [
+  {
+   "id": "EXC-2026-001",
+   "kind": "cooldown",
+   "match": [
+    "oci-blob:library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34@*"
+   ],
+   "advisories": [
+    "GO-2026-6859"
+   ],
+   "reason": "The pinned golang:1.27.4-bookworm image (Docker Hub tag_last_pushed 2026-11-24T19:23Z) carries Go 1.27.4, which fixes GO-2026-6859, a reachable net/http HTTP/1 server MaxBytesReader header race in Cloudy's local API, hostbridge and egress paths. Adopted before the image was one week old as a critical security fix; the image's go and compile were verified byte-identical to the go.dev tarball (tools/engine/toolchain.env). The Go 1.27.4 toolchain archive itself is older than a week (module time 2026-11-02, dl.google.com 2026-11-10) and needs no exception. Lapses by itself on 2026-12-01T19:23Z.",
+   "approver": "owner",
+   "approved": "2026-11-30",
+   "expires": "2026-12-15"
+  },
+  {
+   "id": "EXC-2026-002",
+   "kind": "vt",
+   "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+   "engine": "CTX",
+   "result": "gz.unknown.generic",
+   "max_malicious": 1,
+   "reason": "VirusTotal false positive on toolchain-archive go@go1.27.4 (go1.27.4.linux-amd64.tar.gz): a single engine, CTX, reports gz.unknown.generic (1 malicious of 54 engines). The same CTX hit (engine version 2026.10.27.1) appears on go1.27.3; go1.27.2, last analysed before that engine version, has 0/50. The sha256 equals the one published on go.dev/dl and the pinned image's go binary is byte-identical to this archive. Owner decision 2026-12-01: 'Wyjatek, falszywy alarm' (false alarm). Scope: this sha256 only, exactly one malicious result from engine CTX named gz.unknown.generic and no suspicious result; a second engine, another detection name or any other hash blocks again.",
+   "approver": "owner",
+   "approved": "2026-12-01"
+  },
+  {
+   "id": "EXC-2026-003",
+   "kind": "vt",
+   "sha256": "b17af9949529e2ad17f9fc0cd3d3b3cc352f3aaacb856ebaa7f245ba9a21472b",
+   "engine": "Elastic",
+   "result": "Windows.Rootkit.WinDivert",
+   "max_malicious": 1,
+   "reason": "source-archive SagerNet/sing-box@v1.14.4 (commit c005f35300ce76427dc285481ec5695f5b179cd2, git archive of the pinned commit): one engine, Elastic, reports Windows.Rootkit.WinDivert (1 malicious of 52). The tarball contains upstream common/windivert/assets/WinDivert64.sys, the signed WinDivert 2.2.2 driver (sha256 8da08533..., VirusTotal 3/68: Elastic, Kaspersky not-a-virus RiskTool, Cylance). It is go:embed-ed only for windows amd64/386; the shipped android-arm64 and linux-arm64 engines were verified free of it, and the release gate checks that (supplychain forbid, build_release.py). The owner approved this exception on 2026-12-01. Scope: this sha256 only, exactly one malicious result from engine Elastic named Windows.Rootkit.WinDivert and no suspicious result; a second engine, another detection name or any other hash blocks again.",
+   "approver": "owner",
+   "approved": "2026-12-01"
+  }
+ ]
+}

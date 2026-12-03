@@ -1,0 +1,416 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# cloudy-wrapper: the `cloudy` command for plain Termux (POSIX sh, no bash-isms).
+# Installed to $PREFIX/bin/cloudy by install-termux.sh. It never installs packages
+# and only creates, changes or removes its own Cloudy autostart entries (a
+# termux-services "cloudy" service or ~/.termux/boot/cloudy), after checking that
+# they carry its ownership marker. This script itself never reads, prints or
+# passes secret values; secret input is handled by the cloudy binary (hidden
+# prompt or an owner-only file).
+set -eu
+umask 077
+
+PINNED_KEY_SHA256=372748f73f30aac26c3c6fa26f62ed155e30b479f8ebe712687bd0af5a04f22d
+root=${CLOUDY_INSTALL_ROOT:-"$HOME/.local/share/cloudy"}
+state=$root/state
+pidfile=$state/cloudy.pid
+logfile=$state/cloudy.log
+modefile=$state/run-mode
+prefix=${PREFIX:-/data/data/com.termux/files/usr}
+svc_dir=$prefix/var/service/cloudy
+boot_script=$HOME/.termux/boot/cloudy
+marker='cloudy-wrapper-owned'
+
+die() { echo "cloudy: $*" >&2; exit 1; }
+note() { echo "cloudy: $*"; }
+
+# plain_path NAME VALUE: values that are written into generated scripts must not
+# contain quotes or line breaks.
+plain_path() {
+  cr=$(printf '\r')
+  case "$2" in
+    *\'*|*\"*|*'
+'*|*"$cr"*) die "$1 must not contain quotes or line breaks" ;;
+  esac
+}
+
+case "$root" in /*) ;; *) die "installation root must be an absolute path" ;; esac
+plain_path "the install root" "$root"
+plain_path "HOME" "$HOME"
+plain_path "PREFIX" "$prefix"
+
+# render_wrapper SRC DST ROOT: the one place that writes the `cloudy` command. It
+# copies SRC (a release's cloudy-wrapper) and records a non-default install root in
+# the copy, so the command keeps finding its installation. install-termux.sh calls
+# it through `__render-wrapper`; `cloudy update` calls it directly.
+render_wrapper() {
+  src=$1; dst=$2; r=$3
+  plain_path "the install root" "$r"
+  if [ "$r" = "$HOME/.local/share/cloudy" ]; then
+    cp "$src" "$dst"
+  else
+    { IFS= read -r first; echo "$first"; echo "CLOUDY_INSTALL_ROOT=\${CLOUDY_INSTALL_ROOT:-'$r'}; export CLOUDY_INSTALL_ROOT"; cat; } < "$src" > "$dst"
+  fi
+  chmod 755 "$dst"
+}
+
+# installed_root FILE: the install root recorded in an installed command ('' = default).
+installed_root() {
+  sed -n "2s/^CLOUDY_INSTALL_ROOT=\${CLOUDY_INSTALL_ROOT:-'\\(.*\\)'}; export CLOUDY_INSTALL_ROOT\$/\\1/p" "$1" 2>/dev/null | head -n 1
+}
+
+need_release() {
+  [ -f "$root/CURRENT" ] || die "no release installed under $root (run install-termux.sh first)"
+  IFS= read -r version < "$root/CURRENT"
+  case "$version" in ''|.|..|*[!a-zA-Z0-9._+-]*) die "unsafe release pointer" ;; esac
+  release=$root/releases/$version
+  [ -d "$release" ] && [ ! -L "$release" ] || die "release directory missing: $version"
+  [ -x "$release/cloudy" ] || die "release $version has no cloudy binary"
+}
+
+run_mode() {
+  m=native
+  if [ -f "$modefile" ]; then IFS= read -r m < "$modefile" || true; fi
+  case "$m" in podroid) echo hostbridge ;; *) echo serve ;; esac
+}
+
+ensure_state() { mkdir -p "$state"; chmod 700 "$state"; }
+
+# Execute the binary with the private data directory.
+bin() { c=$1; shift; exec "$release/cloudy" "$c" --data-dir "$state" "$@"; }
+
+# ---- background process handling (pidfile with verified ownership) ----
+
+cmdline_of() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
+
+# is_ours PID: true only if the process is this installation's cloudy serving
+# our data directory. A recycled PID or foreign process never matches.
+is_ours() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  cl=$(cmdline_of "$1") || return 1
+  case "$cl" in
+    "$root"/releases/*/cloudy" serve --data-dir $state "*|"$root"/releases/*/cloudy" hostbridge --data-dir $state "*) return 0 ;;
+  esac
+  return 1
+}
+
+running_pid() {
+  [ -f "$pidfile" ] || return 1
+  IFS= read -r p < "$pidfile" || return 1
+  if is_ours "$p"; then echo "$p"; return 0; fi
+  rm -f "$pidfile"
+  return 1
+}
+
+sv_mode() { [ -f "$svc_dir/.$marker" ] && command -v sv >/dev/null 2>&1; }
+
+cmd_start() {
+  debug=
+  for a in "$@"; do
+    case "$a" in --debug) debug=--debug-panel ;; *) die "usage: cloudy start [--debug]" ;; esac
+  done
+  need_release
+  if sv_mode; then
+    [ -z "$debug" ] || die "--debug cannot be added to the termux-services entry (its run script is fixed); use cloudy serve --debug in the foreground, or cloudy disable-boot first"
+    sv up cloudy || die "termux-services could not start cloudy (is the service daemon running? try: sv status cloudy)"
+    note "started through termux-services"
+    return 0
+  fi
+  if p=$(running_pid); then note "already running (pid $p)"; return 0; fi
+  [ -d "$state" ] || die "run: cloudy setup"
+  m=$(run_mode)
+  if [ "$m" = serve ] && [ ! -f "$state/secrets.json" ]; then die "run: cloudy setup"; fi
+  [ -z "$debug" ] || [ "$m" = serve ] || die "--debug is for the native panel; this installation runs in podroid mode"
+  [ ! -f "$logfile" ] || mv -f "$logfile" "$logfile.1"
+  if command -v termux-wake-lock >/dev/null 2>&1; then termux-wake-lock || true; fi
+  nohup "$release/cloudy" "$m" --data-dir "$state" $debug > "$logfile" 2>&1 < /dev/null &
+  echo "$!" > "$pidfile"
+  i=0
+  while [ "$i" -lt 8 ]; do
+    sleep 1
+    if ! is_ours "$(cat "$pidfile")"; then
+      rm -f "$pidfile"
+      echo "cloudy: it stopped right after starting. Last messages:" >&2
+      tail -n 5 "$logfile" >&2 || true
+      exit 1
+    fi
+    i=$((i + 1))
+  done
+  note "running (pid $(cat "$pidfile")), $m mode. Panel: http://127.0.0.1:18888"
+}
+
+cmd_stop() {
+  if sv_mode; then
+    # `sv -w` waits until the service is down; a release install must not start while
+    # the controller still holds its lock, so verify the state instead of trusting the command.
+    sv -w 30 down cloudy >/dev/null 2>&1 || true
+    if sv status cloudy 2>/dev/null | grep -q '^run'; then
+      die "termux-services did not stop cloudy within 30 s (sv status cloudy); not continuing"
+    fi
+    note "stopped through termux-services"
+    return 0
+  fi
+  if ! p=$(running_pid); then note "not running"; return 0; fi
+  kill -TERM "$p"
+  i=0
+  while [ "$i" -lt 40 ] && kill -0 "$p" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  if kill -0 "$p" 2>/dev/null; then
+    die "pid $p is still shutting down its engine; wait and run cloudy stop again (it is never force-killed)"
+  fi
+  rm -f "$pidfile"
+  note "stopped. (The Termux wake lock is shared and was left as is; release it with termux-wake-unlock if nothing else needs it.)"
+}
+
+cmd_status() {
+  need_release
+  echo "release : $version"
+  rm_=$(run_mode)
+  if [ "$rm_" = hostbridge ]; then echo "mode    : podroid (runs hostbridge)"; else echo "mode    : native (runs serve)"; fi
+  echo "data    : $state"
+  if sv_mode; then
+    echo "service : termux-services"
+    sv status cloudy || true
+  elif p=$(running_pid); then
+    echo "process : running (pid $p)"
+    echo "panel   : http://127.0.0.1:18888"
+  else
+    echo "process : not running"
+  fi
+  if [ -f "$boot_script" ] && grep -q "$marker" "$boot_script" 2>/dev/null; then echo "autostart: Termux:Boot script installed"; fi
+  if sv_mode; then echo "autostart: termux-services"; fi
+  return 0
+}
+
+# ---- autostart ----
+
+cmd_enable_boot() {
+  need_release
+  if running_pid >/dev/null; then die "stop the background process first (cloudy stop), then enable-boot"; fi
+  self=$prefix/bin/cloudy
+  envline=
+  if [ -n "${CLOUDY_INSTALL_ROOT:-}" ]; then envline="export CLOUDY_INSTALL_ROOT='$CLOUDY_INSTALL_ROOT'"; fi
+  if command -v sv >/dev/null 2>&1 && [ -d "$prefix/var/service" ]; then
+    # A `cloudy` service that is not ours (no ownership marker) is somebody else's.
+    if [ -e "$svc_dir" ] && [ ! -f "$svc_dir/.$marker" ]; then
+      die "$svc_dir already exists and is not Cloudy's termux-services entry; not touching it (rename or remove it yourself, or use another autostart)"
+    fi
+    mkdir -p "$svc_dir"
+    {
+      echo "#!$prefix/bin/sh"
+      echo "# $marker"
+      [ -z "$envline" ] || echo "$envline"
+      echo "exec '$self' serve >> '$state/cloudy.log' 2>&1"
+    } > "$svc_dir/run"
+    chmod 700 "$svc_dir/run"
+    : > "$svc_dir/.$marker"
+    ensure_state
+    if command -v sv-enable >/dev/null 2>&1; then sv-enable cloudy || note "sv-enable failed; run it manually"; fi
+    note "autostart enabled through termux-services (service dir $svc_dir). It starts whenever Termux starts; install the Termux:Boot app if Termux itself should start at boot."
+    return 0
+  fi
+  mkdir -p "$HOME/.termux/boot"
+  if [ -e "$boot_script" ] && ! grep -q "$marker" "$boot_script" 2>/dev/null; then
+    die "$boot_script already exists and is not Cloudy's; refusing to overwrite"
+  fi
+  {
+    echo "#!$prefix/bin/sh"
+    echo "# $marker"
+    echo "termux-wake-lock"
+    [ -z "$envline" ] || echo "$envline"
+    echo "exec '$self' start"
+  } > "$boot_script"
+  chmod 700 "$boot_script"
+  note "autostart enabled with a Termux:Boot script ($boot_script). Install the Termux:Boot app from the same source as Termux and open it once."
+}
+
+cmd_disable_boot() {
+  if sv_mode; then
+    if command -v sv-disable >/dev/null 2>&1; then sv-disable cloudy || true; fi
+    sv down cloudy 2>/dev/null || true
+    rm -f "$svc_dir/run" "$svc_dir/.$marker"
+    if rmdir "$svc_dir" 2>/dev/null; then
+      :
+    else
+      rest=$(ls -A "$svc_dir" 2>/dev/null | grep -v '^supervise$' || true)
+      if [ -z "$rest" ]; then
+        note "left $svc_dir/supervise (runit's own bookkeeping directory; this is normal and harmless)"
+      else
+        note "left $svc_dir (it holds files that are not Cloudy's)"
+      fi
+    fi
+    note "termux-services autostart removed"
+  fi
+  if [ -f "$boot_script" ] && grep -q "$marker" "$boot_script" 2>/dev/null; then
+    rm -f "$boot_script"
+    note "Termux:Boot script removed"
+  fi
+  return 0
+}
+
+# ---- release management ----
+
+verify_key() {
+  [ -f "$1" ] && [ ! -L "$1" ] || die "release public key missing: $1"
+  [ "$(wc -c < "$1" | tr -d ' ')" = 32 ] || die "release public key must be exactly 32 raw bytes"
+  got=$(sha256sum "$1" | cut -d' ' -f1)
+  [ "$got" = "$PINNED_KEY_SHA256" ] || die "release public key fingerprint does not match the pinned production key"
+}
+
+refresh_wrapper() {
+  need_release
+  src=$release/cloudy-wrapper
+  [ -f "$src" ] || { note "release carries no cloudy-wrapper; the installed command was left as is"; return 0; }
+  # Keep the install root recorded in the installed command (install-termux.sh
+  # wrote it there); the new command is rendered by the same function.
+  keep=$(installed_root "$prefix/bin/cloudy")
+  [ -n "$keep" ] || keep=$HOME/.local/share/cloudy
+  render_wrapper "$src" "$prefix/bin/cloudy.new" "$keep" && mv -f "$prefix/bin/cloudy.new" "$prefix/bin/cloudy"
+  # The verifier replaced here is the copy inside the release that was just
+  # verified by the previous trusted verifier.
+  if [ -f "$release/cloudy-release" ]; then
+    cp "$release/cloudy-release" "$root/tools/cloudy-release.new" && chmod 700 "$root/tools/cloudy-release.new" && mv -f "$root/tools/cloudy-release.new" "$root/tools/cloudy-release"
+  fi
+}
+
+cmd_update() {
+  bundle=
+  restart=0
+  allow=
+  for a in "$@"; do
+    case "$a" in --restart) restart=1 ;; --allow-downgrade) allow=--allow-downgrade ;; -*) die "unknown option $a" ;; *) bundle=$a ;; esac
+  done
+  [ -n "$bundle" ] && [ -f "$bundle" ] || die "usage: cloudy update [--restart] [--allow-downgrade] BUNDLE.tar.gz"
+  tool=$root/tools/cloudy-release
+  [ -x "$tool" ] || die "$tool missing; rerun install-termux.sh with the new bundle instead"
+  verify_key "$root/tools/release.pub"
+  need_release
+  previous_version=$version
+  was=0
+  if sv_mode; then
+    service_status=$(sv status "$svc_dir") || die "could not check the Cloudy service"
+    case "$service_status" in
+      run:*) was=1 ;;
+      down:*) ;;
+      *) die "could not determine whether the Cloudy service is running" ;;
+    esac
+  elif running_pid >/dev/null; then
+    was=1
+  fi
+  if [ "$was" = 1 ]; then
+    [ "$restart" = 1 ] || die "stop cloudy first (cloudy stop) or pass --restart"
+    cmd_stop
+  fi
+  if "$tool" install --root "$root" --archive "$bundle" --key-file "$root/tools/release.pub" $allow; then
+    :
+  else
+    rc=$?
+    current_version=
+    IFS= read -r current_version < "$root/CURRENT" || true
+    if [ "$was" = 1 ] && [ "$current_version" = "$previous_version" ]; then
+      if (cmd_start); then note "the previous release was restarted"; else note "could not restart the previous release; check cloudy status" >&2; fi
+    elif [ "$was" = 1 ]; then
+      note "the release pointer changed; check cloudy status before starting" >&2
+    fi
+    return "$rc"
+  fi
+  refresh_wrapper
+  need_release
+  note "now on release $version (previous release kept for: cloudy rollback)"
+  if [ "$was" = 1 ]; then cmd_start; else note "start it with: cloudy start"; fi
+}
+
+cmd_rollback() {
+  tool=$root/tools/cloudy-release
+  [ -x "$tool" ] || die "$tool missing"
+  if running_pid >/dev/null; then die "stop cloudy first (cloudy stop)"; fi
+  "$tool" rollback --root "$root"
+  need_release
+  note "rolled back to $version. Rollback swaps binaries only; state and credentials are unchanged."
+}
+
+cmd_uninstall() {
+  purge=0
+  for a in "$@"; do
+    case "$a" in --purge-state) purge=1 ;; *) die "usage: cloudy uninstall [--purge-state]" ;; esac
+  done
+  tool=$root/tools/cloudy-release
+  [ -x "$tool" ] || die "$tool missing"
+  if running_pid >/dev/null; then die "stop cloudy first (cloudy stop)"; fi
+  cmd_disable_boot
+  "$tool" uninstall --root "$root"
+  rm -f "$root/tools/cloudy-release" "$root/tools/release.pub" "$root/tools/cloudy-release.new"
+  rmdir "$root/tools" 2>/dev/null || true
+  if [ "$purge" = 1 ]; then
+    [ -d "$state" ] && [ ! -L "$state" ] || die "no state directory to purge"
+    echo "This permanently deletes $state (owner password hash, tunnel tokens, client credentials, certificates)."
+    printf 'Type yes to delete it: '
+    IFS= read -r answer || answer=
+    if [ "$answer" = yes ]; then rm -rf "$state"; note "state deleted"; else note "state kept"; fi
+  else
+    note "state kept at $state (delete it yourself, or rerun with --purge-state)"
+  fi
+  rmdir "$root" 2>/dev/null || true
+  if grep -q "cloudy-wrapper" "$prefix/bin/cloudy" 2>/dev/null; then rm -f "$prefix/bin/cloudy"; fi
+  note "uninstalled"
+}
+
+usage() {
+  cat <<'EOF'
+cloudy - personal proxy controller
+
+  cloudy setup                      first run: choose the owner password
+  cloudy configure                  guided transports (private, public-wss, direct) and services, quick or full (stopped controller)
+  cloudy start | stop | restart     background run (panel http://127.0.0.1:18888); start/restart/serve accept --debug (raw JSON and diagnostics in the panel)
+  cloudy serve [--debug]            run in the foreground (Ctrl+C stops it)
+  cloudy status | doctor            what is running / readiness check
+  cloudy service enable|disable ID  switch one service (http https socks wireguard ...)
+  cloudy client add|export|revoke|list [ID] [--service S] [--out FILE] [--transport T]
+  cloudy direct snippet             router port forwards or VPS peer + nftables rules for the direct transport
+  cloudy secret NAME [--file F]     store a secret through a hidden prompt
+  cloudy podroid pair               prepare the Podroid container transfer
+  cloudy mode [native|podroid]      show or set what start/serve runs
+  cloudy enable-boot | disable-boot optional autostart
+  cloudy update [--restart] [--allow-downgrade] BUNDLE   install a signed bundle      cloudy rollback
+  cloudy uninstall [--purge-state]  remove releases (state is kept unless purged)
+EOF
+}
+
+cmd=${1:-help}
+[ "$#" -eq 0 ] || shift
+
+case "$cmd" in
+  __render-wrapper) [ "$#" -eq 3 ] || die "internal command: __render-wrapper SRC DST ROOT"; render_wrapper "$1" "$2" "$3" ;;
+  help|-h|--help) usage ;;
+  version) need_release; echo "$version" ;;
+  setup) need_release; ensure_state; "$release/cloudy" setup --data-dir "$state" "$@" && note "next: cloudy configure, then cloudy start" ;;
+  configure|service|client|direct) need_release; ensure_state; bin "$cmd" "$@" ;;
+  podroid) need_release; ensure_state; bin podroid "$@" ;;
+  secret)
+    [ "$#" -ge 1 ] || die "usage: cloudy secret NAME [--file FILE]"
+    name=$1; shift
+    need_release; ensure_state; bin secret --name "$name" "$@" ;;
+  doctor|bridge-init) need_release; ensure_state; bin "$cmd" "$@" ;;
+  hostbridge) need_release; ensure_state; bin hostbridge "$@" ;;
+  serve)
+    need_release; ensure_state
+    # --debug is the user-facing name of the controller's --debug-panel (presentation only).
+    n=$#
+    while [ "$n" -gt 0 ]; do a=$1; shift; [ "$a" != --debug ] || a=--debug-panel; set -- "$@" "$a"; n=$((n - 1)); done
+    bin "$(run_mode)" "$@" ;;
+  start) ensure_state; cmd_start "$@" ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop; ensure_state; cmd_start "$@" ;;
+  status) cmd_status ;;
+  mode)
+    ensure_state
+    case "${1:-}" in
+      '') m=native; [ ! -f "$modefile" ] || IFS= read -r m < "$modefile" || true; echo "$m" ;;
+      native|podroid) if running_pid >/dev/null; then die "stop cloudy first"; fi; echo "$1" > "$modefile"; note "mode set to $1" ;;
+      *) die "usage: cloudy mode [native|podroid]" ;;
+    esac ;;
+  enable-boot) ensure_state; cmd_enable_boot ;;
+  disable-boot) cmd_disable_boot ;;
+  update) cmd_update "$@" ;;
+  rollback) cmd_rollback ;;
+  uninstall) cmd_uninstall "$@" ;;
+  *) usage >&2; exit 1 ;;
+esac

@@ -1,0 +1,83 @@
+/* The panel's one stylesheet: Tailwind with a fixed theme. Components are utility classes in the TypeScript
+   views (ui.ts holds the shared ones); this file only defines the design tokens and the global base. */
+@import "tailwindcss" source(none);
+@source "./";
+@source "../index.html";
+@source not "./tests";
+
+/* Light and dark values of every token; the theme follows the system. */
+:root {
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef1f5;
+  --line: #cfd6df;
+  --fg: #16202c;
+  --muted: #4d5b6c;
+  --accent: #0b5cad;
+  --accent-fg: #ffffff;
+  --good: #11663a;
+  --good-bg: #e0f3e8;
+  --info: #0b5cad;
+  --info-bg: #e1edfa;
+  --warn: #7a4a00;
+  --warn-bg: #fbefd0;
+  --bad: #a3152b;
+  --bad-bg: #fbe3e7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e141b;
+    --surface: #17202a;
+    --surface-2: #1f2a36;
+    --line: #35465a;
+    --fg: #e8edf3;
+    --muted: #a5b3c4;
+    --accent: #6cb2f5;
+    --accent-fg: #07131f;
+    --good: #6fdca0;
+    --good-bg: #123626;
+    --info: #7dbbf7;
+    --info-bg: #13283d;
+    --warn: #f3c56b;
+    --warn-bg: #3a2c0c;
+    --bad: #ff8fa0;
+    --bad-bg: #421822;
+  }
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-good: var(--good);
+  --color-good-bg: var(--good-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Menlo, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: light dark;
+  }
+  body {
+    @apply bg-bg font-sans text-fg antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.55);
+  }
+}

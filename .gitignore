@@ -1,0 +1,15 @@
+.local/
+.cache/
+dist/
+*.exe
+*.test
+*.out
+.env*
+!*.example
+*.dpapi
+*.key
+*.pfx
+*.p12
+
+release-signing/
+__pycache__/

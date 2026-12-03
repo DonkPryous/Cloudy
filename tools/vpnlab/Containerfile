@@ -1,0 +1,36 @@
+# Cloudy standard-VPN client lab (Debian bookworm, Linux engine only).
+# Base is pinned by immutable index digest (golang:1.27.3-bookworm, inspected locally and via
+# `docker buildx imagetools inspect`). Never use :latest. Packages come from Debian bookworm and
+# are pinned to the exact versions recorded in /etc/vpnlab-packages.txt of the 2026-11-30 image
+# (supply-chain/artifacts.lock.json, profile vpnlab-apt, lists them with their .deb sha256 where
+# the Debian index still serves them). A superseded version makes the build fail on purpose:
+# bump deliberately, honouring the one-week cooldown (docs/SECURITY.md). Transitive library
+# dependencies are resolved by apt and are NOT pinned; this lab image is test-only and never shipped.
+# The exact installed versions are written to /etc/vpnlab-packages.txt and printed at build time.
+ARG BASE_IMAGE=golang:1.27.3-bookworm@sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      wireguard-tools=1.0.20210914-1+b1 openvpn=2.6.14-0+deb12u2 iproute2=6.1.0-3 iptables=1.8.9-2 \
+      nftables=1.0.6-2+deb12u2 bind9-dnsutils=1:9.18.49-1~deb12u3 curl=7.88.1-10+deb12u15 \
+      iputils-ping=3:20221126-1+deb12u1 procps=2:4.0.2-3 ca-certificates=20250419~deb12u2 jq=1.6-2.1+deb12u3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && dpkg-query -W -f='${binary:Package} ${Version}\n' \
+      wireguard-tools openvpn iproute2 iptables nftables bind9-dnsutils curl iputils-ping procps ca-certificates jq \
+      > /etc/vpnlab-packages.txt \
+ && echo "base_image=${BASE_IMAGE}" >> /etc/vpnlab-packages.txt \
+ && echo '--- vpnlab package versions ---' && cat /etc/vpnlab-packages.txt \
+ && (go version; openvpn --version | head -1; wg --version) | tee -a /etc/vpnlab-packages.txt
+# Optional userspace WireGuard fallback for kernels lacking the wireguard module.
+# Empty by default (kernel module is used and detected at run time). When set it must be an exact
+# module pseudo-version, e.g. --build-arg WIREGUARD_GO_VERSION=v0.0.0-YYYYMMDDHHMMSS-abcdef123456
+ARG WIREGUARD_GO_VERSION=
+RUN if [ -n "$WIREGUARD_GO_VERSION" ]; then \
+      GOBIN=/usr/local/bin GOFLAGS=-mod=mod go install "golang.zx2c4.com/wireguard@${WIREGUARD_GO_VERSION}" \
+      && mv /usr/local/bin/wireguard /usr/local/bin/wireguard-go \
+      && echo "wireguard-go ${WIREGUARD_GO_VERSION}" | tee -a /etc/vpnlab-packages.txt; \
+    else echo 'wireguard-go fallback not built (no WIREGUARD_GO_VERSION)'; fi
+WORKDIR /work
+CMD ["/bin/sh", "-c", "echo 'run via tools/vpnlab/run.py'; cat /etc/vpnlab-packages.txt"]

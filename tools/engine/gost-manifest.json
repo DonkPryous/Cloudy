@@ -1,0 +1,36 @@
+{
+  "schema": 2,
+  "version": "3.3.3",
+  "source": {
+    "repository": "https://github.com/go-gost/gost",
+    "tag": "v3.3.3",
+    "commit": "3d514c57230bfa524aa89087da5580b314f1cd36",
+    "tag_object": "1b2d51911766c35616f4712cff87d04747a41e18",
+    "tag_published": "2026-11-02T13:20:15Z",
+    "verified": "2026-11-30",
+    "verification": "GitHub API: refs/tags/v3.3.3 is an annotated tag object whose target is the commit above; build-gost.sh re-verifies tag and HEAD inside the clone"
+  },
+  "build": {
+    "script": "tools/engine/build-gost.sh",
+    "go": "go1.27.4",
+    "image": "golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34",
+    "flags": "CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -X main.version=3.3.3' ./cmd/gost",
+    "vcs": "revision above, modified=false (stamped by go build in the pristine clone)"
+  },
+  "artifacts": {
+    "android-arm64": {"file": "cloudy-gost-android-arm64", "sha256": "6c82fd307b9d437af2cca2ee555556ae4e7917eb9ddba684e9b2cdafa9c2e232"},
+    "linux-arm64": {"file": "cloudy-gost-linux-arm64", "sha256": "3799e5299dc4b5eb5b26ae83917f6510f56e63041772ed134566b176ceec5d51"}
+  },
+  "optional_patch": {
+    "file": "engine-patches/gost-deps-security-bump.patch",
+    "enabled_by": "CLOUDY_GOST_DEPS_PATCH=1 (build_release.py --gost-deps-patch)",
+    "note": "bumps module versions with published advisories; artifact hashes for the patched build are not recorded here"
+  },
+  "superseded_upstream_release_assets": {
+    "note": "Pre-2026-11-30 manifests pinned upstream release tarballs; the shipped binaries are now built from source",
+    "linux-amd64": {"url": "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_amd64.tar.gz", "sha256": "f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666"},
+    "android-arm64": {"url": "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_android_arm64.tar.gz", "sha256": "8bcda51dc4001e44e5358c0e6864d29da1d5944bee91ab6901d45b04a5cc69a9"}
+  },
+  "qualification": "NOT_STARTED",
+  "scope": "fixed WS carrier only; callers must verify bytes before executable use"
+}
