@@ -1,0 +1,122 @@
+diff --git a/experimental/v2rayapi/private_listener.go b/experimental/v2rayapi/private_listener.go
+new file mode 100644
+index 0000000..9bdfea1
+--- /dev/null
++++ b/experimental/v2rayapi/private_listener.go
+@@ -0,0 +1,43 @@
++package v2rayapi
++
++import (
++	"errors"
++	"net"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// listenPrivate is Cloudy's deliberately Unix-only statistics transport.
++// The private directory prevents exposure between bind and chmod. Existing
++// sockets are never removed here: the controller owns crash reconciliation.
++func listenPrivate(address string) (net.Listener, error) {
++	if !strings.HasPrefix(address, "unix://") {
++		return nil, errors.New("statistics requires private Unix socket")
++	}
++	path := strings.TrimPrefix(address, "unix://")
++	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
++		return nil, errors.New("invalid private socket path")
++	}
++	parent := filepath.Dir(path)
++	real, err := filepath.EvalSymlinks(parent)
++	if err != nil || real != parent {
++		return nil, errors.New("socket directory must not contain symlinks")
++	}
++	info, err := os.Stat(parent)
++	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
++		return nil, errors.New("socket directory must have mode 0700")
++	}
++	if _, err = os.Lstat(path); !os.IsNotExist(err) {
++		return nil, errors.New("socket path already exists")
++	}
++	listener, err := net.Listen("unix", path)
++	if err != nil {
++		return nil, err
++	}
++	if err = os.Chmod(path, 0600); err != nil {
++		listener.Close()
++		return nil, err
++	}
++	return listener, nil
++}
+diff --git a/experimental/v2rayapi/private_listener_test.go b/experimental/v2rayapi/private_listener_test.go
+new file mode 100644
+index 0000000..834f648
+--- /dev/null
++++ b/experimental/v2rayapi/private_listener_test.go
+@@ -0,0 +1,36 @@
++package v2rayapi
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestPrivateListener(t *testing.T) {
++	dir := t.TempDir()
++	if err := os.Chmod(dir, 0700); err != nil {
++		t.Fatal(err)
++	}
++	if _, e := listenPrivate("127.0.0.1:0"); e == nil {
++		t.Fatal("TCP accepted")
++	}
++	if e := os.Chmod(dir, 0755); e != nil {
++		t.Fatal(e)
++	}
++	if _, e := listenPrivate("unix://" + filepath.Join(dir, "stats.sock")); e == nil {
++		t.Fatal("public directory accepted")
++	}
++	os.Chmod(dir, 0700)
++	l, e := listenPrivate("unix://" + filepath.Join(dir, "stats.sock"))
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer l.Close()
++	st, e := os.Stat(filepath.Join(dir, "stats.sock"))
++	if e != nil || st.Mode().Perm() != 0600 {
++		t.Fatal("socket permissions")
++	}
++	if _, e = listenPrivate("unix://" + filepath.Join(dir, "stats.sock")); e == nil {
++		t.Fatal("existing socket replaced")
++	}
++}
+diff --git a/experimental/v2rayapi/server.go b/experimental/v2rayapi/server.go
+index d3cdb4b..0baaa7b 100644
+--- a/experimental/v2rayapi/server.go
++++ b/experimental/v2rayapi/server.go
+@@ -2,7 +2,7 @@ package v2rayapi
+ 
+ import (
+ 	"errors"
+-	"net"
++
+ 	"net/http"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -10,8 +10,6 @@ import (
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+ 	"github.com/sagernet/sing/common"
+-	M "github.com/sagernet/sing/common/metadata"
+-	N "github.com/sagernet/sing/common/network"
+ 
+ 	"google.golang.org/grpc"
+ 	"google.golang.org/grpc/credentials/insecure"
+@@ -57,7 +55,7 @@ func (s *Server) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 			return nil
+ 		})
+ 	case adapter.StartStatePostStart:
+-		listener, err := net.Listen(M.NetworkFromNetAddr(N.NetworkTCP, M.ParseSocksaddr(s.listen).Addr), s.listen)
++		listener, err := listenPrivate(s.listen)
+ 		if err != nil {
+ 			return err
+ 		}

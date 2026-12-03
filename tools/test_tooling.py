@@ -1,0 +1,112 @@
+"""Regression cases for release guards and shared Python transport handling."""
+
+from contextlib import ExitStack
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from tools.cloudflare.common import TUNNELS, validate_token
+from tools.engine.pinned import ROOT, mount, toolchain
+from tools.qualification.adb import Adb
+from tools.qualification import transfer, wss
+from tools.qualification.phone_transfer import verify_transport
+from tools.qualification.proxy_cells import destination_blocked
+from tools.release.build_release import bake, sums
+
+
+class ToolingTests(unittest.TestCase):
+    def test_transfer_accepts_only_the_selected_transport_across_schemas(self):
+        for profile, mode in (("private", "private"), ("public", "public-wss")):
+            legacy = {"version": 1, "cloudflare": {"mode": mode, "enabled": True}}
+            current = {"version": 2, "transports": {mode.replace("-", "_"): {"enabled": True}}}
+            verify_transport(legacy, profile)
+            verify_transport(current, profile)
+            other = "public" if profile == "private" else "private"
+            for cfg in (legacy, current):
+                with self.assertRaises(ValueError):
+                    verify_transport(cfg, other)
+
+    def test_protected_http_response_is_never_credited_as_denial(self):
+        for code in (200, 401, 404, 503):
+            self.assertFalse(destination_blocked({"http": code, "curl_exit": 0}))
+        self.assertFalse(destination_blocked({"http": 0, "curl_exit": 28}))
+        self.assertTrue(destination_blocked({"http": 0, "curl_exit": 52}))
+
+    def test_known_digests_and_path_spaces(self):
+        self.assertIn("@sha256:", toolchain()["GO_IMAGE"])
+        self.assertEqual(mount(ROOT / "a b", "/work", read_only=True),
+                         ["--mount", f"type=bind,source={ROOT / 'a b'},target=/work,readonly"])
+
+    def test_release_asset_manifest_covers_nested_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            podroid = root / "podroid"
+            podroid.mkdir()
+            (podroid / "IMAGE").write_bytes(b"image")
+            sums(podroid)
+            sums(root, recursive=True)
+            manifest = (root / "SHA256SUMS").read_text()
+            self.assertIn("  podroid/SHA256SUMS\n", manifest)
+            self.assertIn("  podroid/IMAGE\n", manifest)
+
+    def test_installer_rejects_missing_replacements(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            template, output = (Path(temporary) / name for name in ("in", "out"))
+            template.write_text("RELEASE=@RELEASE@\nSUM=@SUM@\n")
+            with self.assertRaises(ValueError):
+                bake(template, output, RELEASE="0.5.0")
+            self.assertFalse(output.exists())
+            bake(template, output, RELEASE="0.5.0", SUM="test")
+            self.assertEqual(output.read_bytes(), b"RELEASE=0.5.0\nSUM=test\n")
+
+    def test_wrong_android_device_argument(self):
+        with self.assertRaises(ValueError):
+            Adb("-s")
+
+    def test_adb_mapping_is_removed_on_interrupt(self):
+        adb = Adb("test-serial", "adb")
+        with patch.object(adb, "require", return_value=b"device") as command:
+            with self.assertRaises(KeyboardInterrupt):
+                with adb.reverse(48180):
+                    raise KeyboardInterrupt
+        self.assertEqual(command.call_args.args, ("reverse", "--remove", "tcp:48180"))
+
+    def test_connector_token_rejects_another_tunnel(self):
+        import base64
+
+        token = base64.b64encode(json.dumps({"a": "wrong-account", "t": TUNNELS["private"]}).encode()).decode()
+        with self.assertRaises(ValueError) as caught:
+            validate_token(TUNNELS["public"], token)
+        self.assertNotIn(token, str(caught.exception))
+
+    def test_only_one_successful_loopback_delivery(self):
+        callback = lambda _: b"fixture"
+        routes = {("GET", "/case"): callback}
+        with transfer.HTTPServer(("127.0.0.1", 0), transfer.TransferHandler) as server:
+            server.handlers, server.rejected, server.timeout = routes, 0, 2
+            worker = threading.Thread(target=lambda: [server.handle_request() for _ in range(2)])
+            worker.start()
+            try:
+                endpoint = server.server_address[1]
+                with ExitStack() as stack:
+                    client = HTTPConnection("127.0.0.1", endpoint, timeout=3)
+                    stack.callback(client.close)
+                    client.request("GET", "/case")
+                    self.assertEqual(client.getresponse().read(), b"fixture")
+                    client.request("GET", "/case")
+                    self.assertEqual(client.getresponse().status, 404)
+            finally:
+                worker.join(4)
+            self.assertFalse(routes)
+
+    def test_gost_config_retarget_only_changes_known_fields(self):
+        self.assertEqual(wss.retarget({"ca": "C:/x/ca.pem", "listen": "127.0.0.1:28080"}, "C:/x/ca.pem", bad=True),
+                         {"ca": "/w/ca.pem", "listen": "127.0.0.1:28081"})
+
+
+if __name__ == "__main__":
+    unittest.main()

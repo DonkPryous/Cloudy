@@ -1,0 +1,374 @@
+#!/bin/sh
+# cloudy-podroid: guest-side installer and manager for the Cloudy container.
+# Runs as root in the Podroid Alpine guest (busybox sh, rootful podman). It never
+# starts, stops or reconfigures the VM and never prunes shared container storage.
+# It publishes at most one port: the opt-in LAN panel (panel enable). It creates,
+# stops and removes only the cloudy-app container and its own image (by ID, never
+# by name, and it never tags or retags any image), and writes
+# /var/lib/cloudy-podroid, /usr/local/bin/cloudy-podroid and /etc/local.d/cloudy.start.
+# Integrity: the directory it installs from is either a Termux transfer (the host
+# checked the release signature before staging) or a release verified inside the
+# guest by install-podroid.sh (cloudy-release, Ed25519). Either way the checksums,
+# the announced image config digest and the loaded image ID are verified here, so
+# a copy altered or truncated afterwards is refused. The guest holds no signing key.
+#
+#   cloudy-podroid install            first install from the verified directory
+#   cloudy-podroid start|stop|status
+#   cloudy-podroid configure|service|client|secret ...   controller tools (stops the container meanwhile)
+#   cloudy-podroid panel enable|disable|status|ca   browser panel over a Podroid port forward (LAN-visible)
+#   cloudy-podroid upgrade [DIR]      switch to the image in a newly verified DIR
+#   cloudy-podroid recover            clear a stale engine-ownership gate (checked)
+#   cloudy-podroid uninstall [--purge]
+set -eu
+umask 077
+
+here=$(cd "$(dirname "$0")" && pwd)
+base=/var/lib/cloudy-podroid
+# UML needs time for the controller to stop the engine and retire its counter socket.
+stop_timeout=60
+state=$base/state
+name=cloudy-app
+uid=65532
+autostart=/etc/local.d/cloudy.start
+
+die() { echo "cloudy-podroid: $*" >&2; exit 1; }
+note() { echo "cloudy-podroid: $*"; }
+
+need_root() { [ "$(id -u)" = 0 ] || die "run as root in the Podroid guest"; command -v podman >/dev/null 2>&1 || die "podman is not installed in this guest"; }
+need_tty() { [ -t 0 ] || die "this step asks questions; use the Podroid terminal or ssh -t"; }
+
+yesno() { # yesno QUESTION DEFAULT(y|n)
+  printf '%s [%s]: ' "$1" "$2"
+  IFS= read -r a || a=
+  [ -n "$a" ] || a=$2
+  case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+container_exists() { podman container exists "$name"; }
+container_running() { [ "$(podman container inspect --format '{{.State.Running}}' "${1:-$name}" 2>/dev/null || echo false)" = true ]; }
+
+# Return the immutable ID for an owned container, or an empty result if absent.
+owned_container() {
+  podman container exists "$name" || {
+    [ "$?" = 1 ] || die "cannot check the container; leaving it alone"
+    return 0
+  }
+  expected=${1:-}
+  [ -n "$expected" ] || expected=$(current_image) || return 1
+  details=$(podman container inspect --format '{{.Id}} {{index .Config.Labels "io.cloudy.owner"}} {{.Image}}' "$name") || return 1
+  read -r id owner image <<EOF
+$details
+EOF
+  case "$id" in ''|*[!0-9a-f]*) die "invalid container ID; leaving it alone" ;; esac
+  [ "${#id}" = 64 ] && [ "$owner" = cloudy ] && [ "${image#sha256:}" = "${expected#sha256:}" ] ||
+    die "container $name does not match the recorded Cloudy image; leaving it alone"
+  printf '%s\n' "$id"
+}
+
+# settle_running: a created container counts only when podman reports it still
+# running after a short wait (a container that exits at once also has exit code 0
+# from `podman run -d`). CLOUDY_PODROID_SETTLE (seconds, default 5) is for tests.
+settle_running() {
+  n=${CLOUDY_PODROID_SETTLE:-5}
+  case "$n" in ''|*[!0-9]*) n=5 ;; esac
+  sleep "$n"
+  container_running
+}
+
+# remove_new_container: remove cloudy-app only when it carries Cloudy's own label.
+remove_new_container() {
+  target=$(owned_container "$1") || return 1
+  [ -z "$target" ] || podman rm -f "$target" > /dev/null 2>&1
+}
+current_image() { [ -f "$base/image-id" ] || die "not installed (no image recorded)"; IFS= read -r img < "$base/image-id"; echo "$img"; }
+
+# verify_transfer DIR: sha256 of every transferred file, then the image fields.
+verify_transfer() {
+  d=$1
+  [ -f "$d/SHA256SUMS" ] && [ -f "$d/IMAGE" ] || die "transfer is incomplete (SHA256SUMS or IMAGE missing)"
+  (cd "$d" && sha256sum -c SHA256SUMS > /dev/null 2>&1) || die "checksum verification failed; do not use this transfer"
+  archive=$(sed -n 's/^archive=//p' "$d/IMAGE")
+  config=$(sed -n 's/^config=//p' "$d/IMAGE")
+  case "$archive" in ''|*/*|.*) die "unsafe archive name in IMAGE" ;; esac
+  [ -f "$d/$archive" ] || die "archive $archive missing"
+  case "$config" in sha256:*) ;; *) die "bad image config digest" ;; esac
+  hex=${config#sha256:}
+  [ "${#hex}" = 64 ] || die "bad image config digest length"
+  case "$hex" in *[!a-f0-9]*) die "bad image config digest" ;; esac
+}
+
+# load_image DIR: podman load, then prove the loaded image is the announced one.
+# Only load and verify: no tag, retag or rmi of any name is ever performed, so an
+# image another tool uses under some name is never repointed by this script.
+load_image() {
+  podman load -q -i "$1/$archive" > /dev/null || die "podman load failed"
+  podman image exists "$hex" || die "loaded image does not have the announced config digest $config; removing nothing, refusing to continue"
+  tags=$(podman image inspect --format '{{len .RepoTags}}' "$hex" 2>/dev/null || echo 0)
+  [ "$tags" = 0 ] || note "warning: the archive attached $tags name(s) to the image; this script never uses names and did not change any"
+}
+
+prepare_state() { # DIR
+  mkdir -p "$base"; chmod 700 "$base"
+  mkdir -p "$state"; chown "$uid:$uid" "$state"; chmod 700 "$state"
+  if [ -d "$1/reverse" ]; then
+    mkdir -p "$state/reverse"
+    for f in ca.pem client.pem client-key.pem; do
+      [ -f "$1/reverse/$f" ] || die "bridge identity file $f missing in the transfer"
+      cp "$1/reverse/$f" "$state/reverse/$f"
+    done
+    chmod 700 "$state/reverse"; chmod 600 "$state/reverse/"*
+    chown -R "$uid:$uid" "$state/reverse"
+  fi
+}
+
+# oneshot ARGS...: run the cloudy binary once, with the same hardening as run.sh.
+oneshot() {
+  img=$(current_image)
+  tflag=-i; [ ! -t 0 ] || tflag=-it
+  podman run --rm $tflag --user "$uid:$uid" --cap-drop=ALL --security-opt=no-new-privileges \
+    --read-only --pids-limit=64 --memory=256m --tmpfs /tmp:rw,noexec,nosuid,size=16m --tmpfs /run:rw,noexec,nosuid,size=4m \
+    --mount "type=bind,src=$state,dst=/var/lib/cloudy/state" "$img" "$@"
+}
+
+write_autostart() {
+  mkdir -p /etc/local.d
+  cat > "$autostart" <<'EOF'
+#!/bin/sh
+# managed by cloudy-podroid: start the Cloudy container after boot
+i=0
+while [ "$i" -lt 10 ]; do
+  /usr/local/bin/cloudy-podroid start > /dev/null 2>&1 && break
+  i=$((i + 1)); sleep 3
+done
+exit 0
+EOF
+  chmod 755 "$autostart"
+  if command -v rc-update > /dev/null 2>&1; then rc-update add local default > /dev/null 2>&1 || note "could not enable the OpenRC local service; start the container yourself after boot"; fi
+}
+
+install_helpers() { # DIR
+  mkdir -p "$base"
+  cp "$1/run.sh" "$base/run.sh.new" && chmod 755 "$base/run.sh.new" && mv -f "$base/run.sh.new" "$base/run.sh"
+  cp "$1/cloudy-podroid" /usr/local/bin/cloudy-podroid.new && chmod 755 /usr/local/bin/cloudy-podroid.new && mv -f /usr/local/bin/cloudy-podroid.new /usr/local/bin/cloudy-podroid
+}
+
+cmd_install() {
+  need_root
+  # The connector token is deleted from the transfer and the state import area on
+  # every exit path (success, failure or interrupt).
+  trap 'rm -f "$here/token" "$state/.token-import"' EXIT
+  trap 'exit 1' HUP INT TERM
+  verify_transfer "$here"
+  if container_exists; then die "container $name already exists; use: cloudy-podroid upgrade, or cloudy-podroid uninstall first"; fi
+  load_image "$here"
+  prepare_state "$here"
+  echo "$config" > "$base/image-id"
+  install_helpers "$here"
+  if [ ! -f "$state/secrets.json" ]; then
+    need_tty
+    echo "Choose the owner password for the panel (at least 16 characters)."
+    oneshot setup --data-dir /var/lib/cloudy/state
+  fi
+  if yesno "Run the guided configuration now?" y; then
+    need_tty
+    if [ -f "$here/token" ]; then
+      cp "$here/token" "$state/.token-import"; chown "$uid:$uid" "$state/.token-import"
+      oneshot configure --data-dir /var/lib/cloudy/state --token-file /var/lib/cloudy/state/.token-import || { rm -f "$state/.token-import"; die "configuration did not finish; rerun: cloudy-podroid configure"; }
+      rm -f "$state/.token-import"
+    else
+      oneshot configure --data-dir /var/lib/cloudy/state || die "configuration did not finish; rerun: cloudy-podroid configure"
+    fi
+  else
+    note "skipped; run cloudy-podroid configure later"
+  fi
+  rm -f "$here/token"
+  sh "$base/run.sh" "$config" "$state" || die "the container could not be created; inspect with: podman ps -a"
+  settle_running || die "the container was created but is not running (podman logs $name); it was left for inspection"
+  write_autostart
+  note "installed and running. It is set up to restart (restart policy unless-stopped plus /etc/local.d/cloudy.start); restart after a Podroid VM reboot has not been verified by this script."
+  if [ -d "$here/reverse" ]; then
+    echo "On the phone (Termux): cloudy mode podroid && cloudy start, then open http://127.0.0.1:18888 and log in with the container password."
+    note "the transferred directory $here holds the bridge identity copy; delete it with: rm -rf $here  (a copy lives in $state/reverse)"
+  else
+    note "manage it here: cloudy-podroid status|configure|service|client. For the browser panel run: cloudy-podroid panel enable (visible on the LAN, explained and confirmed first)."
+    if yesno "Enable the browser panel over a Podroid port forward now?" n; then cmd_panel enable || note "the panel was not enabled; run cloudy-podroid panel enable later"; fi
+  fi
+}
+
+cmd_start() { need_root; target=$(owned_container); [ -n "$target" ] || die "not installed"; podman start "$target" > /dev/null; note "started"; }
+cmd_stop() { need_root; target=$(owned_container); [ -n "$target" ] || { note "not installed"; return 0; }; podman stop -t "$stop_timeout" "$target" > /dev/null; note "stopped"; }
+
+cmd_status() {
+  need_root
+  if container_exists; then
+    echo "container: $(podman inspect --format '{{.State.Status}} (started {{.State.StartedAt}}, restart policy {{.HostConfig.RestartPolicy.Name}})' "$name")"
+  else
+    echo "container: not created"
+  fi
+  [ ! -f "$base/image-id" ] || echo "image    : $(cat "$base/image-id")"
+  [ ! -f "$base/previous-image" ] || echo "previous : $(cat "$base/previous-image")"
+  if [ -d "$state" ]; then echo "state    : $state mode $(stat -c %a "$state") owner $(stat -c %u "$state")"; else echo "state    : missing"; fi
+  [ -f "$autostart" ] && echo "autostart: $autostart" || echo "autostart: none"
+  [ -f "$state/panel.json" ] && echo "panel    : enabled (details: cloudy-podroid panel status)" || echo "panel    : off (loopback only)"
+  return 0
+}
+
+# Controller tools run against the stopped container, then it is restarted.
+cmd_tool() {
+  need_root
+  tool=$1; shift
+  [ -d "$state" ] || die "not installed"
+  case "$tool" in configure|secret) need_tty ;; esac
+  target=$(owned_container)
+  extra=
+  if [ "$tool" = client ] && [ "${1:-}" = export ] && [ "$#" -eq 2 ]; then
+    mkdir -p "$state/exports"; chown "$uid:$uid" "$state/exports"; chmod 700 "$state/exports"
+    set -- export "$2" --out "/var/lib/cloudy/state/exports/$2.json"
+    extra="Exported file: $state/exports/$2.json (private; move it, then delete it)"
+  fi
+  was=0
+  if [ -n "$target" ] && container_running "$target"; then was=1; podman stop -t "$stop_timeout" "$target" > /dev/null; fi
+  rc=0
+  oneshot "$tool" --data-dir /var/lib/cloudy/state "$@" || rc=$?
+  [ -z "$extra" ] || [ "$rc" != 0 ] || echo "$extra"
+  if [ "$was" = 1 ]; then podman start "$target" > /dev/null && note "container restarted"; fi
+  return "$rc"
+}
+# The published port is fixed when a container is created, so enabling or disabling the
+# panel recreates cloudy-app from the same image (state, secrets and image are untouched).
+recreate_container() { remove_new_container "$(current_image)" && sh "$base/run.sh" "$(current_image)" "$state" && settle_running; }
+
+cmd_panel() {
+  need_root
+  sub=${1:-status}
+  [ -d "$state" ] || die "not installed"
+  case "$sub" in
+    status|ca) oneshot panel "$sub" --data-dir /var/lib/cloudy/state; return ;;
+    enable|disable) ;;
+    *) die "usage: cloudy-podroid panel enable|disable|status|ca" ;;
+  esac
+  target=$(owned_container)
+  was=0
+  if [ -n "$target" ] && container_running "$target"; then was=1; podman stop -t "$stop_timeout" "$target" > /dev/null; fi
+  rc=0
+  oneshot panel "$sub" --data-dir /var/lib/cloudy/state || rc=$?
+  if [ "$rc" != 0 ]; then
+    # Declined or failed: nothing changed, so the container that was running keeps running.
+    if [ "$was" = 1 ]; then podman start "$target" > /dev/null && note "container restarted unchanged"; fi
+    return "$rc"
+  fi
+  if ! recreate_container; then
+    if [ "$sub" = enable ]; then
+      note "the container did not stay running with the panel port; switching the panel off again"
+      rm -f "$state/panel.json"
+      recreate_container || die "could not recreate the container; inspect with: podman ps -a, podman logs $name"
+      die "the panel was not enabled; the container runs without it again"
+    fi
+    die "the container could not be recreated; inspect with: podman ps -a, podman logs $name"
+  fi
+  if [ "$sub" = enable ]; then
+    note "the container was recreated with the panel port published. It only works after YOU add the Podroid port forward shown above (Podroid app > Settings > Port forwards, TCP)."
+  else
+    note "the container was recreated without the panel port"
+  fi
+}
+
+
+cmd_upgrade() {
+  need_root
+  d=${1:-$here}
+  [ -d "$d" ] || die "usage: cloudy-podroid upgrade [DIRECTORY_OF_A_NEW_TRANSFER]"
+  verify_transfer "$d"
+  old=$(current_image)
+  target=$(owned_container "$old")
+  if [ "$old" = "$config" ] && [ -n "$target" ]; then note "this image is already installed"; return 0; fi
+  trap 'rm -f "$d/token" "$state/.token-import"' EXIT
+  load_image "$d"
+  # Keep the reverse-bridge identity that is in use: a failed upgrade puts it back.
+  rm -rf "$base/reverse.prev"
+  if [ -d "$state/reverse" ]; then cp -a "$state/reverse" "$base/reverse.prev" || die "cannot back up the current bridge identity"; fi
+  prepare_state "$d"
+  if [ -n "$target" ]; then
+    if container_running "$target"; then podman stop -t "$stop_timeout" "$target" > /dev/null; fi
+    podman rm "$target" > /dev/null
+  fi
+  # The new container is created from the NEW run.sh; helpers are replaced only after it works.
+  new=1
+  sh "$d/run.sh" "$config" "$state" || new=0
+  if [ "$new" = 1 ] && ! settle_running; then new=0; fi
+  if [ "$new" = 0 ]; then
+    note "the new container failed to start or did not stay running; restoring the previous image"
+    # A created-but-dead new container must go before the old one can be recreated.
+    remove_new_container "$config" || die "could not remove the failed new container; inspect with: podman ps -a"
+    if [ -d "$base/reverse.prev" ]; then
+      rm -rf "$state/reverse"; cp -a "$base/reverse.prev" "$state/reverse" && chown -R "$uid:$uid" "$state/reverse" || note "could not restore the previous bridge identity files; check $base/reverse.prev"
+    fi
+    sh "$base/run.sh" "$old" "$state" || die "could not restore the previous image either; inspect with: podman ps -a"
+    settle_running || die "the previous container was recreated but is not running; inspect with: podman logs $name"
+    die "upgrade failed; previous image restored"
+  fi
+  echo "$old" > "$base/previous-image"
+  echo "$config" > "$base/image-id"
+  install_helpers "$d"
+  rm -rf "$base/reverse.prev"
+  note "upgraded to $config (previous image kept: $old). State is unchanged."
+}
+
+# Clearing the ownership gate is only safe when no cloudy/cloudy-net process exists.
+cmd_recover() {
+  need_root
+  if container_exists && container_running; then die "the container is running; stop it first (cloudy-podroid stop)"; fi
+  found=$(ps -o pid,args | awk 'NR > 1 && $2 ~ /(^|\/)cloudy(-net|-gost)?$/ { print }')
+  if [ -n "$found" ]; then
+    echo "$found" >&2
+    die "cloudy processes are still running in the guest; the ownership gate is protecting them. Not touching anything"
+  fi
+  removed=0
+  for f in "$state/stats.sock" "$state/engine-ownership.json"; do
+    if [ -e "$f" ] || [ -S "$f" ]; then rm -f "$f"; note "removed $f"; removed=1; fi
+  done
+  [ "$removed" = 1 ] && note "start again with: cloudy-podroid start" || note "nothing to clear"
+}
+
+cmd_uninstall() {
+  need_root
+  purge=0
+  [ "${1:-}" != --purge ] || purge=1
+  target=$(owned_container)
+  if [ -n "$target" ]; then
+    if container_running "$target"; then podman stop -t "$stop_timeout" "$target" > /dev/null; fi
+    podman rm "$target" > /dev/null
+  fi
+  if [ -f "$autostart" ] && grep -q 'managed by cloudy-podroid' "$autostart"; then rm -f "$autostart"; fi
+  if [ -f "$base/image-id" ]; then
+    IFS= read -r img < "$base/image-id"
+    podman rmi "${img#sha256:}" > /dev/null 2>&1 || note "image left in place (still referenced?)"
+  fi
+  rm -rf "$base/reverse.prev"
+  rm -f "$base/image-id" "$base/previous-image" "$base/release" "$base/run.sh" /usr/local/bin/cloudy-podroid
+  rm -f "$state/panel.json"   # a later install must not silently publish the LAN panel again; its certificate stays in the state
+  if [ "$purge" = 1 ]; then
+    echo "This permanently deletes $state (owner password hash, tokens, certificates, client credentials)."
+    printf 'Type yes to delete it: '
+    IFS= read -r a || a=
+    if [ "$a" = yes ] && [ -d "$state" ] && [ ! -L "$state" ]; then rm -rf "$state"; rmdir "$base" 2> /dev/null || true; note "state deleted"; else note "state kept"; fi
+  else
+    note "state kept in $state; use uninstall --purge to delete it"
+  fi
+  note "uninstalled (the Podroid VM and all other containers were not touched)"
+}
+
+cmd=${1:-}
+[ "$#" -eq 0 ] || shift
+case "$cmd" in
+  install) cmd_install ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  configure|service|client|secret) cmd_tool "$cmd" "$@" ;;
+  panel) cmd_panel "$@" ;;
+  upgrade) cmd_upgrade "$@" ;;
+  recover) cmd_recover ;;
+  uninstall) cmd_uninstall "$@" ;;
+  *) sed -n '2,21p' "$0" >&2; exit 1 ;;
+esac
