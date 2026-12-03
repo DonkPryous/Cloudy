@@ -4,7 +4,10 @@ from contextlib import ExitStack
 from http.client import HTTPConnection
 from ipaddress import IPv4Network
 import json
+import os
 from pathlib import Path
+import signal
+import sys
 import tempfile
 import threading
 import unittest
@@ -102,6 +105,116 @@ synthetic-test-credential
             self.assertFalse(warp_client.verify("172.30.255.254", "10.73.0.1", 7, (), wait_for_warp=True))
             with self.assertRaisesRegex(ValueError, "intercepted its own WARP endpoint"):
                 warp_client.verify("172.30.255.254", "10.73.0.1", 7, ())
+
+    def test_warp_rejects_competing_linux_dns_domain(self):
+        with patch.object(warp_client, "output", side_effect=[
+            "Link 5 (cytest): 10.73.0.1", "Global:\nLink 5 (cytest): ~.\nLink 2 (eth0): ~corp.example",
+        ]):
+            with self.assertRaisesRegex(ValueError, "competing DNS domain"):
+                warp_client.linux_resolver_owns_queries("cytest", "10.73.0.1")
+        with patch.object(warp_client, "output", side_effect=[
+            "Link 5 (cytest): 10.73.0.1", "Global:\nLink 5 (cytest): ~.\nLink 2 (eth0):",
+        ]):
+            warp_client.linux_resolver_owns_queries("cytest", "10.73.0.1")
+
+    def test_warp_requires_exclusive_windows_dns_policy(self):
+        root = {"Namespace": ".", "NameServers": "10.73.0.1"}
+        with patch.object(warp_client, "windows_dns_policy", return_value=[root]):
+            warp_client.check_windows_resolver("10.73.0.1")
+        for policy in ([], [root, {"Namespace": ".corp.example", "NameServers": "192.0.2.1"}]):
+            with patch.object(warp_client, "windows_dns_policy", return_value=policy):
+                with self.assertRaisesRegex(ValueError, "exclusively"):
+                    warp_client.check_windows_resolver("10.73.0.1")
+
+    def test_warp_windows_dns_rule_cleanup_is_scoped_on_activation_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "cy0123456789.conf"
+            with patch.object(warp_client.sys, "platform", "win32"), patch.object(
+                warp_client, "windows_dns_policy", return_value=[],
+            ), patch.object(warp_client, "check_windows_resolver",
+            ), patch.object(warp_client.subprocess, "CREATE_NO_WINDOW", 8, create=True), patch.object(
+                warp_client.subprocess, "Popen",
+            ) as guardian:
+                guardian.return_value.poll.return_value = None
+                guardian.return_value.wait.return_value = 0
+                with self.assertRaisesRegex(ValueError, "activation failed"):
+                    with warp_client.scoped_dns(5, profile, "10.73.0.1"):
+                        raise ValueError("activation failed")
+                command = guardian.call_args.args[0][-1]
+                self.assertIn("-DisplayName 'Cloudy WARP cy0123456789'", command)
+                self.assertIn("$_.DisplayName -ceq 'Cloudy WARP cy0123456789'", command)
+                guardian.return_value.wait.assert_called_once()
+                self.assertTrue((profile.parent / "stop-dns").exists())
+
+    def test_warp_windows_recovers_only_the_dns_rule_of_a_stopped_lease(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "dns-session.json"
+            marker.write_text('{"pid":1234,"name":"cy0123456789","started":"10","suffix":".ovpn"}', encoding="ascii")
+            with patch.object(warp_client, "dns_session_file", return_value=marker), patch.object(
+                warp_client, "powershell",
+            ) as command, patch.object(warp_client, "process_start_time") as identity:
+                identity.return_value = "10"
+                with self.assertRaisesRegex(ValueError, "still owns"):
+                    warp_client.recover_windows_dns()
+                self.assertTrue(marker.is_file())
+                identity.return_value = "11"
+                warp_client.recover_windows_dns()
+                self.assertIn("Cloudy WARP cy0123456789", command.call_args.args[0])
+                self.assertFalse(marker.exists())
+
+    def test_warp_rejects_public_ipv6_split_route_beyond_probes(self):
+        routes = [{"dst": "2000::/4", "dev": "cytest"}, {"dst": "3000::/4", "dev": "cytest"},
+                  {"dst": "2606:4700:cf1::/48", "dev": "warp"}, {"dst": "fe80::/64", "dev": "eth0"}]
+        policy = [{"priority": 0, "src": "all", "table": "local"},
+                  {"priority": 32766, "src": "all", "table": "main"}]
+        with patch.object(warp_client.sys, "platform", "linux"), patch.object(warp_client, "output") as output:
+            output.side_effect = [json.dumps(policy), json.dumps(routes)]
+            warp_client.verify_ipv6("cytest", "warp", False)
+            routes.append({"dst": "2a00:1450::/32", "dev": "eth0"})
+            output.side_effect = [json.dumps(policy), json.dumps(routes)]
+            with self.assertRaisesRegex(ValueError, "public IPv6 route"):
+                warp_client.verify_ipv6("cytest", "warp", False)
+            policy.append({"priority": 42, "src": "all", "table": "100", "uidrange": "1000-2000"})
+            output.side_effect = [json.dumps(policy)]
+            with self.assertRaisesRegex(ValueError, "IPv6 routing policy"):
+                warp_client.verify_ipv6("cytest", "warp", False)
+
+    def test_warp_active_watchdog_propagates_connection_failure(self):
+        def lost():
+            raise ValueError("connection lost")
+
+        with patch.object(warp_client, "Thread"), patch.object(warp_client, "Event") as event, patch("builtins.print"):
+            event.return_value.wait.return_value = False
+            with self.assertRaisesRegex(ValueError, "connection lost"):
+                warp_client.wait_for_disconnect(lost)
+
+    @unittest.skipUnless(sys.platform == "linux", "POSIX terminal signals")
+    def test_warp_posix_signals_unwind_the_session(self):
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            released = False
+
+            def session(*_):
+                nonlocal released
+                try:
+                    os.kill(os.getpid(), sig)
+                    self.fail("The signal did not unwind the VPN session")
+                finally:
+                    released = True
+
+            previous = signal.getsignal(sig)
+            with patch.object(sys, "argv", ["warp_client", "connect", "fixture.conf"]), patch.object(
+                warp_client, "run", side_effect=session,
+            ):
+                self.assertEqual(warp_client.main(), 130)
+            self.assertTrue(released)
+            self.assertIs(signal.getsignal(sig), previous)
+
+    def test_warp_only_accepts_a_fresh_authenticated_handshake(self):
+        with patch.object(warp_client, "command") as command, patch.object(warp_client.time, "time", return_value=1000):
+            command.return_value.returncode = 0
+            for stamp, expected in ((0, False), (200, False), (920, True)):
+                command.return_value.stdout = f"peer-key\t{stamp}\n"
+                self.assertEqual(warp_client.recent_handshake("wg", "cytest"), expected)
 
     def test_wireguard_cleanup_runs_on_activation_failure(self):
         with patch.object(warp_client.sys, "platform", "linux"), patch.object(

@@ -304,8 +304,8 @@ test('export with several transports needs a choice; a wrong password stays in t
 test('native WARP export is offered only for private VPN profiles', async () => {
   const profile = '# Cloudy private WARP profile\n';
   const { calls, saved } = install({
-    'GET /clients': { body: { clients: [{ id: 'vpn', service: 'wireguard', transports: ['private', 'direct'] }] } },
-    'POST /clients/vpn/export': { body: { extension: '.conf', profile } },
+    'GET /clients': { body: { clients: [{ id: 'laptop-client', service: 'wireguard', transports: ['private', 'direct'] }] } },
+    'POST /clients/laptop-client/export': { body: { extension: '.conf', profile } },
   });
   await signedIn();
   askClient('export', state.clients[0]!);
@@ -319,8 +319,8 @@ test('native WARP export is offered only for private VPN profiles', async () => 
   choose('dialog-format', 'warp-native');
   type(dialogView(), 'client-password', 'fresh-owner-fixture');
   await runClient();
-  assert.equal(mutations(calls).at(-1)?.path, '/clients/vpn/export?transport=private&format=warp-native');
-  assert.equal(saved[0]?.name, 'cloudy-vpn.conf');
+  assert.equal(mutations(calls).at(-1)?.path, '/clients/laptop-client/export?transport=private&format=warp-native');
+  assert.equal(saved[0]?.name, 'c-laptop-client.conf');
   assert.equal(saved[0]?.text, profile);
 });
 
