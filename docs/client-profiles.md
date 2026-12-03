@@ -68,7 +68,7 @@ On Windows or Linux, use the repository's Python 3.11+ client tool to check the 
 
 The tool temporarily selects Cloudy for system DNS. It uses a session-specific Windows DNS policy or the systemd-resolved stub on Linux. Competing DNS policies or routing domains result in `BLOCKED`. When importing directly into a VPN app, check IPv6 and DNS on that device before relying on the connection.
 
-If Windows interrupts cleanup, run `python -m tools.warp_client recover-dns` in an administrator terminal. It removes the interrupted Cloudy session's DNS rule, WireGuard service if present, and temporary profile. The next managed connection also runs this recovery.
+If Windows interrupts cleanup, run `python -m tools.warp_client recover-dns` in an administrator terminal. It removes the interrupted Cloudy session's DNS rule, stops its native VPN client if still running, and deletes its temporary profile. The next managed connection also runs this recovery.
 
 On Windows, wait for WARP to finish applying **Traffic only** before running `check`. The check reports if WARP's local DNS proxy is still configured. After disconnecting, the tool compares DNS on active adapters. A disconnected OpenVPN TAP adapter can retain the last DHCP DNS lease until Windows releases it.
 
