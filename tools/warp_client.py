@@ -60,21 +60,28 @@ def profile(text, extension):
         if not match or not separator or not directives.startswith(MARKER + "\n"):
             raise ValueError("Expected an unchanged Cloudy WARP OpenVPN export.")
         options = {}
+        filters = set()
         for line in directives.splitlines():
             if line.startswith("#"):
                 continue
             name, _, value = line.partition(" ")
+            if name == "pull-filter":
+                if value in filters:
+                    raise ValueError("Duplicate filter in Cloudy WARP OpenVPN export.")
+                filters.add(value)
+                continue
             if name not in OVPN_DIRECTIVES or name in options or "\\" in value or value.endswith(" "):
                 raise ValueError("Unrecognized option in Cloudy WARP OpenVPN export.")
             options[name] = value
         required = {
             "client": "", "dev": "tun", "setenv": "opt windows-driver wintun",
-            "pull-filter": 'ignore "redirect-gateway"', "redirect-gateway": "def1 local ipv6",
+            "redirect-gateway": "def1 local ipv6", "tun-mtu": "1280",
             "ifconfig-ipv6": "fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1",
             "block-ipv6": "", "script-security": "1", "remote-cert-tls": "server",
         }
         remote = re.fullmatch(r"([\d.]+) (\d{1,5})", options.get("remote", ""))
-        if (not remote or not all(options.get(k) == v for k, v in required.items())
+        if (filters != {'ignore "redirect-gateway"', 'ignore "tun-mtu"'}
+                or not remote or not all(options.get(k) == v for k, v in required.items())
                 or options.get("proto") not in ("udp", "tcp-client")
                 or not re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", options.get("peer-fingerprint", ""))):
             raise ValueError("OpenVPN profile is missing Cloudy WARP routing or TLS controls.")
