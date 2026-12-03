@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -377,7 +378,7 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 		t.Fatalf("export %d %s", w.Code, w.Body.String())
 	}
 	for _, tt := range []struct{ id, ext, directive string }{
-		{"w1", ".conf", "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1"},
+		{"w1", ".conf", "AllowedIPs = 0.0.0.0/1, 192.0.0.0/2"},
 		{"v1", ".ovpn", "redirect-gateway def1 local ipv6"},
 		{"v3", ".ovpn", "proto tcp-client"},
 	} {
@@ -390,6 +391,28 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 			exported["extension"] != tt.ext || !strings.Contains(exported["profile"], tt.directive) ||
 			!strings.Contains(exported["profile"], store.Values["client-"+tt.id+"-private-key"]) {
 			t.Fatalf("native export for %s failed: HTTP %d", tt.id, response.Code)
+		}
+		if tt.ext == ".ovpn" && (!strings.Contains(exported["profile"], "\nscript-security 1\n") || strings.Contains(exported["profile"], "\nscript-security 0\n")) {
+			t.Fatalf("native OpenVPN export for %s must permit built-in network tools", tt.id)
+		}
+		if tt.ext == ".conf" {
+			if !strings.Contains(exported["profile"], "\nMTU = 1280\n") {
+				t.Fatal("native WireGuard export must meet the minimum IPv6 interface MTU")
+			}
+			_, rest, _ := strings.Cut(exported["profile"], "\nAllowedIPs = ")
+			line, _, _ := strings.Cut(rest, "\n")
+			allowed := strings.Split(line, ", ")
+			if len(allowed) != 34 || allowed[32] != "::/1" || allowed[33] != "8000::/1" {
+				t.Fatal("native WireGuard export must preserve exactly one IPv4 exception and both IPv6 routes")
+			}
+			endpoint := netip.MustParseAddr("172.30.255.254")
+			for i, value := range allowed[:32] {
+				prefix, err := netip.ParsePrefix(value)
+				if err != nil || !prefix.Addr().Is4() || prefix.Bits() != i+1 || prefix.Contains(endpoint) ||
+					!netip.PrefixFrom(prefix.Addr(), i).Masked().Contains(endpoint) {
+					t.Fatal("native WireGuard profile does not exclude only the endpoint")
+				}
+			}
 		}
 		for _, ref := range []string{"cf-private-token", "wireguard-server-key", "ovpn-client-ca-key", "client-v2-private-key"} {
 			if secret := store.Values[ref]; secret != "" && strings.Contains(exported["profile"], secret) {
