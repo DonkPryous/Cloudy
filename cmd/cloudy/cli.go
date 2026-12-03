@@ -164,6 +164,7 @@ func dispatchCLI(args []string) (bool, error) {
 	endpoint := fs.String("endpoint", "", "endpoint (hostname or IP) written into a new client's profile")
 	out := fs.String("out", "", "new private file for exported client material")
 	transport := fs.String("transport", "", "client export: private, public-wss or direct (default: the only transport that offers the client's service)")
+	format := fs.String("format", "", "client export: warp-native for a native private WARP profile")
 	archive := fs.String("archive", "", "copy of the release's OCI archive (must be byte-identical to the signed manifest entry; default: the release's own)")
 	guestDir := fs.String("guest-files", "", "directory holding copies of cloudy-podroid and run.sh (must be byte-identical to the signed manifest entries; default: the release's own)")
 	xfer := fs.String("guestxfer", "", "copy of cloudy-guestxfer (must be byte-identical to the signed manifest entry; default: the release's own)")
@@ -210,7 +211,7 @@ func dispatchCLI(args []string) (bool, error) {
 			case "add":
 				return true, c.clientAdd(dir, pos[1], *svc, *endpoint)
 			case "export":
-				return true, c.clientExport(dir, pos[1], *out, *transport)
+				return true, c.clientExportFormat(dir, pos[1], *out, *transport, *format)
 			}
 			return true, c.clientRevoke(dir, pos[1])
 		}

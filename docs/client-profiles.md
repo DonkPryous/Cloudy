@@ -41,6 +41,8 @@ For HTTPS the profile's server name follows the endpoint host, and the stored ce
 
 HTTP, CONNECT and SOCKS TCP can use a Cloudflare One/WARP-connected application's native proxy settings against the phone's private virtual address. TLS-to-proxy is separate: use the TLS listener, the exported public CA and expected server name; certificate/name verification is mandatory.
 
+On Android or iOS, connect Cloudflare One first, then enter the exported address, port and credentials in an app that supports your proxy type. For HTTPS to the proxy, that app must also support the exported CA. Check your public IP in the app and compare it with the phone's. Other apps continue to use their normal networking settings. Android permits one active VPN per user or work profile. On iOS, simultaneous use of two personal packet-tunnel apps depends on system configuration. Use the application proxy on mobile when you need WARP to stay connected. [Android VPN developer guide](https://developer.android.com/develop/connectivity/vpn) · [Apple packet tunnel provider](https://developer.apple.com/documentation/networkextension/netunnelprovider)
+
 For UDP, prepare a protected JSON file with the client's username/password (mode0600), then:
 
 ```sh
@@ -51,7 +53,27 @@ cloudy-net run -c ./private/helper.json
 
 The local SOCKS server binds127.0.0.1:21080. It carries datagrams using UoT v2 over the phone's fixed SOCKS TCP port11080. Remote UDP ASSOCIATE with an ephemeral loopback relay is not supported directly. Datagrams are streamed in this profile; test latency, MTU and head-of-line behavior separately. Use remote hostname resolution (`socks5h` where supported). No automatic DIRECT fallback is configured.
 
-## Standard WireGuard/OpenVPN on Linux
+## Whole-device VPN over private WARP
+
+In the panel, open **Clients → Export**, choose the private transport and **Import into VPN client (WARP)**, then re-enter the owner password. From the command line, use the matching extension:
+
+```sh
+cloudy client export laptop --transport private --format warp-native --out laptop.conf
+cloudy client export laptop-ovpn --transport private --format warp-native --out laptop.ovpn
+```
+
+Cloudy uses the WARP route to reach the phone. The VPN then uses the phone for public IPv4 traffic and for DNS. The VPN profile also directs public IPv6 into a tunnel without public IPv6 egress. Leave Cloudflare One connected while using the VPN. The existing endpoint route must be narrower than the VPN's two IPv4 halves. For this setup, use Cloudflare One in **Traffic only** mode with the endpoint included in Split Tunnels. If your organization requires Traffic & DNS or includes competing public routes, ask its administrator to review the device profile. [Cloudflare guidance for third-party VPNs](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/deployment/vpn/)
+
+On Windows or Linux, use the repository's Python 3.11+ client tool to check the file and WARP route. In an administrator terminal on Windows or a root terminal on Linux, run `connect` to start the native client. Press Enter to disconnect. On Linux, the tool checks DNS through systemd-resolved and uses the installed WireGuard tools or OpenVPN 2.7. On Windows it uses the official, signed WireGuard or OpenVPN 2.7 client. The tool checks for another active VPN, the selected routes and the expected DNS resolver. If it reports `BLOCKED`, address that condition before using the native client's import and activation controls.
+
+```sh
+python -m tools.warp_client check laptop.conf
+python -m tools.warp_client connect laptop.conf
+```
+
+On macOS, connect Cloudflare One in the corresponding traffic-only mode and run `route -n get CLOUDY_PRIVATE_IP`. Verify that the route uses WARP before and after activation. Compare it with the interface for a public IPv4 destination, check resolver selection with `scutil --dns`, and verify that public IPv6 is unreachable during the session. Disconnect and confirm the routes and DNS have returned. Physical Mac validation is **DEFERRED**. [Cloudflare One Client on macOS](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/deployment/mdm-deployment/macos-network-extension/)
+
+## Isolated WireGuard/OpenVPN on Linux
 
 Keep the host's own VPN/WARP client and the fixed-destination helper in the original namespace. `linux-vpn.sh create ID` creates only Cloudy-owned veth/namespace resources on198.18.250.0/30, without an Internet default, host forwarding or NAT. It requires client-side administrator privileges; the phone remains an ordinary app. Existing resources cause failure. If the proposed address range conflicts, stop and review a different subnet rather than modify another task's routes.
 

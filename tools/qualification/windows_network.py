@@ -2,7 +2,7 @@
 
 import ctypes as ct
 from ctypes import wintypes as win
-from ipaddress import IPv4Address
+from ipaddress import ip_address, IPv4Address
 import re
 from uuid import UUID
 
@@ -77,11 +77,25 @@ def adapters():
 def best_interface(address):
     require_windows()
     library = ct.WinDLL("iphlpapi")
+    parsed = ip_address(address)
+    if parsed.version == 6:
+        call = library.GetBestInterfaceEx
+        call.argtypes = (ct.c_void_p, ct.POINTER(win.DWORD))
+        call.restype = win.DWORD
+        sockaddr = ct.create_string_buffer(28)
+        ct.memmove(sockaddr, b"\x17\x00" + b"\x00" * 6 + parsed.packed, 24)
+        result = win.DWORD()
+        status = call(sockaddr, ct.byref(result))
+        if status in (1168, 1231, 1232):
+            return None
+        if status:
+            raise ValueError("Could not verify the selected IPv6 route.")
+        return result.value
     call = library.GetBestInterface
     call.argtypes = (win.DWORD, ct.POINTER(win.DWORD))
     call.restype = win.DWORD
     result = win.DWORD()
-    destination = int.from_bytes(IPv4Address(address).packed, "little")
+    destination = int.from_bytes(parsed.packed, "little")
     if call(destination, ct.byref(result)):
         raise ValueError("The selected endpoint has no IPv4 route.")
     return result.value

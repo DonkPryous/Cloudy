@@ -360,6 +360,9 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 		t.Fatal("PKI regenerated for a second client")
 	}
 	o.applied("PUT", "/api/v1/services/openvpn-udp", `{"enabled":true}`)
+	o.applied("POST", "/api/v1/clients", `{"name":"v3","service":"openvpn-tcp"}`)
+	o.applied("PUT", "/api/v1/services/openvpn-tcp", `{"enabled":true}`)
+	_, store = o.stored()
 	for _, body := range o.bodies {
 		for _, secret := range []string{store.Values["client-w1-private-key"], store.Values["client-v1-private-key"], store.Values["ovpn-client-ca-key"], store.Values["wireguard-server-key"]} {
 			if strings.Contains(body, secret) {
@@ -372,6 +375,27 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 	w := request(s, "POST", "/api/v1/clients/w1/export", `{"password":"`+goodPassword+`"}`, headers)
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"service":"wireguard"`)) {
 		t.Fatalf("export %d %s", w.Code, w.Body.String())
+	}
+	for _, tt := range []struct{ id, ext, directive string }{
+		{"w1", ".conf", "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1"},
+		{"v1", ".ovpn", "redirect-gateway def1 local ipv6"},
+		{"v3", ".ovpn", "proto tcp-client"},
+	} {
+		url := "/api/v1/clients/" + tt.id + "/export?transport=private&format=warp-native"
+		o.refused("POST", url, `{"password":"incorrect"}`, 401, "fresh-owner-authentication-required")
+		h := mutationHeaders(o.cookie, o.csrf, "warp-native-export-"+tt.id)
+		response := request(s, "POST", url, `{"password":"`+goodPassword+`"}`, h)
+		var exported map[string]string
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &exported) != nil ||
+			exported["extension"] != tt.ext || !strings.Contains(exported["profile"], tt.directive) ||
+			!strings.Contains(exported["profile"], store.Values["client-"+tt.id+"-private-key"]) {
+			t.Fatalf("native export for %s failed: HTTP %d", tt.id, response.Code)
+		}
+		for _, ref := range []string{"cf-private-token", "wireguard-server-key", "ovpn-client-ca-key", "client-v2-private-key"} {
+			if secret := store.Values[ref]; secret != "" && strings.Contains(exported["profile"], secret) {
+				t.Fatalf("native export for %s included unrelated material", tt.id)
+			}
+		}
 	}
 }
 

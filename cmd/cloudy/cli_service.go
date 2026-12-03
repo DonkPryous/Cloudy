@@ -96,6 +96,13 @@ func (c *cli) clientAdd(dir, id, service, endpoint string) error {
 // clientExport writes one client's profile for the given transport (empty: the
 // only enabled transport that offers its service).
 func (c *cli) clientExport(dir, id, out, transport string) error {
+	return c.clientExportFormat(dir, id, out, transport, "")
+}
+
+func (c *cli) clientExportFormat(dir, id, out, transport, format string) error {
+	if format != "" && format != clients.WarpNativeFormat {
+		return errors.New("unsupported client profile format")
+	}
 	if out == "" {
 		return errors.New("--out FILE required: client material is written only to a new private file, never printed")
 	}
@@ -119,7 +126,20 @@ func (c *cli) clientExport(dir, id, out, transport string) error {
 	}
 	var raw []byte
 	ovpn := strings.EqualFold(filepath.Ext(out), ".ovpn")
-	if ovpn {
+	if format == clients.WarpNativeFormat {
+		ep, e := cfg.Endpoint(transport, profile.Service)
+		if e != nil {
+			return e
+		}
+		ext, text, e := clients.WarpNativeProfile(profile, ep)
+		if e != nil {
+			return e
+		}
+		if !strings.EqualFold(filepath.Ext(out), ext) {
+			return errors.New("native WARP profile requires an output filename ending in " + ext)
+		}
+		raw = []byte(text)
+	} else if ovpn {
 		// A ready profile for the official OpenVPN client, not the JSON envelope.
 		text := profile.Material["ovpn"]
 		if text == "" {
@@ -137,7 +157,7 @@ func (c *cli) clientExport(dir, id, out, transport string) error {
 		return e
 	}
 	c.say("Client profile written to %s (mode 0600). Move it to the client over a trusted channel, then delete this copy.", abs)
-	if ovpn {
+	if ovpn && format == "" {
 		c.say("Import it into the OpenVPN 2.7 client (Windows: OpenVPN GUI, Import file). It routes all traffic through the phone as the server pushes; add route-nopull plus explicit routes for split tunnelling.")
 	}
 	return nil

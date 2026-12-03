@@ -14,7 +14,11 @@ export type TabId = (typeof TABS)[number] | 'debug';
 
 export type Dialog =
   | { kind: 'confirm'; title: string; body: string[]; confirm: string; danger: boolean; typed: string | null; run: () => unknown }
-  | { kind: 'client'; op: 'export' | 'revoke'; client: ClientRow; transport: string; password: string; error: string };
+  | { kind: 'client'; op: 'export' | 'revoke'; client: ClientRow; transport: string; format: string; password: string; error: string };
+
+export function offersWarpProfile(client: ClientRow, transport: string): boolean {
+  return transport === 'private' && ['wireguard', 'openvpn-tcp', 'openvpn-udp'].includes(client.service);
+}
 
 export interface State {
   phase: 'loading' | 'login' | 'ready';
@@ -343,7 +347,7 @@ export async function addClient(): Promise<void> {
 }
 
 export function askClient(op: 'export' | 'revoke', client: ClientRow): void {
-  state.dialog = { kind: 'client', op, client, transport: client.transports.length === 1 ? (client.transports[0] ?? '') : '', password: '', error: '' };
+  state.dialog = { kind: 'client', op, client, transport: client.transports.length === 1 ? (client.transports[0] ?? '') : '', format: '', password: '', error: '' };
   changed();
 }
 
@@ -361,11 +365,20 @@ export async function runClient(): Promise<void> {
   state.busy++;
   changed();
   try {
-    const query = op === 'export' && transport ? `?transport=${encodeURIComponent(transport)}` : '';
+    const params = new URLSearchParams();
+    const native = op === 'export' && d.format === 'warp-native' && offersWarpProfile(client, transport);
+    if (op === 'export' && transport) params.set('transport', transport);
+    if (native) params.set('format', 'warp-native');
+    const query = params.size ? `?${params}` : '';
     const res = await request('POST', `/clients/${encodeURIComponent(client.id)}/${op}${query}`, { password });
-    state.dialog = null;
     if (op === 'export') {
-      net.save(`cloudy-client-${client.id}.json`, JSON.stringify(res.data, null, 2));
+      if (native) {
+        const ext = client.service === 'wireguard' ? '.conf' : '.ovpn';
+        if (res.data.extension !== ext || typeof res.data.profile !== 'string') throw new ApiError(422, 'client-profile-unavailable');
+        net.save(`cloudy-${client.id}${ext}`, res.data.profile);
+      } else {
+        net.save(`cloudy-client-${client.id}.json`, JSON.stringify(res.data, null, 2));
+      }
       say('good', 'Client profile downloaded. Keep the file private.');
     } else {
       await reload();
@@ -373,6 +386,7 @@ export async function runClient(): Promise<void> {
       const forwarding = observed === 'running' ? 'Forwarding is running.' : observed === 'stopped' ? 'Forwarding is stopped.' : 'See the Status tab for forwarding state.';
       say('good', `Client revoked. ${forwarding}`);
     }
+    state.dialog = null;
   } catch (error) {
     if (error instanceof ApiError && (error.code === 'authentication-required' || error.code === 'csrf-denied')) signedOut();
     else d.error = describeError(error);

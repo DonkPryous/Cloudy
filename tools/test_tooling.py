@@ -16,9 +16,46 @@ from tools.qualification import transfer, wss
 from tools.qualification.phone_transfer import verify_transport
 from tools.qualification.proxy_cells import destination_blocked
 from tools.release.build_release import bake, sums
+from tools import warp_client
 
 
 class ToolingTests(unittest.TestCase):
+    def test_warp_rejects_hooks_and_public_endpoints(self):
+        key = "A" * 43 + "="
+        text = f"""# Cloudy private WARP profile
+[Interface]
+PrivateKey = {key}
+Address = 10.73.0.2/32, fd43:6c6f:7564:2::2/128
+DNS = 10.73.0.1
+MTU = 1200
+
+[Peer]
+PublicKey = {key}
+Endpoint = 172.30.255.254:51821
+AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1
+PersistentKeepalive = 5
+"""
+        self.assertEqual(warp_client.profile(text, ".conf"), ("172.30.255.254", "10.73.0.1"))
+        for edit in (text + "PostUp = touch /tmp/cloudy\n", text.replace("172.30.255.254", "8.8.8.8")):
+            with self.assertRaises(ValueError):
+                warp_client.profile(edit, ".conf")
+
+    def test_warp_blocks_policy_managed_dns_before_network_changes(self):
+        with patch.object(warp_client, "output", side_effect=[
+            "Status update: Connected", "(network policy) Mode: WarpWithDnsOverHttps",
+        ]):
+            with self.assertRaisesRegex(ValueError, "Traffic only"):
+                warp_client.baseline("172.30.255.254")
+
+    def test_wireguard_cleanup_runs_on_activation_failure(self):
+        with patch.object(warp_client.sys, "platform", "linux"), patch.object(
+            warp_client, "output", side_effect=ValueError("activation failed"),
+        ), patch.object(warp_client, "command") as cleanup:
+            with self.assertRaisesRegex(ValueError, "activation failed"):
+                with warp_client.connection(Path("owned.conf"), "owned"):
+                    self.fail("Activation failed but the context was entered")
+            cleanup.assert_called_once_with("wg-quick", "down", Path("owned.conf"))
+
     def test_transfer_accepts_only_the_selected_transport_across_schemas(self):
         for profile, mode in (("private", "private"), ("public", "public-wss")):
             legacy = {"version": 1, "cloudflare": {"mode": mode, "enabled": True}}
