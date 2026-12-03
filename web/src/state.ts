@@ -375,7 +375,15 @@ export async function runClient(): Promise<void> {
       if (native) {
         const ext = client.service === 'wireguard' ? '.conf' : '.ovpn';
         if (res.data.extension !== ext || typeof res.data.profile !== 'string') throw new ApiError(422, 'client-profile-unavailable');
-        net.save(`cloudy-${client.id}${ext}`, res.data.profile);
+        let filename = `cloudy-${client.id}${ext}`;
+        if (ext === '.conf') {
+          let hash = 2166136261;
+          for (const char of client.id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+          // wg-quick uses the basename as a Linux interface name (15 bytes maximum).
+          filename = client.id.length <= 13 ? `c-${client.id}.conf`
+            : `c-${client.id.slice(0, 5)}-${(hash >>> 0).toString(36)}.conf`;
+        }
+        net.save(filename, res.data.profile);
       } else {
         net.save(`cloudy-client-${client.id}.json`, JSON.stringify(res.data, null, 2));
       }
