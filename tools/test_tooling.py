@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from http.client import HTTPConnection
+from ipaddress import IPv4Network
 import json
 from pathlib import Path
 import tempfile
@@ -15,6 +16,7 @@ from tools.qualification.adb import Adb
 from tools.qualification import transfer, wss
 from tools.qualification.phone_transfer import verify_transport
 from tools.qualification.proxy_cells import destination_blocked
+from tools.qualification.windows_network import effective_dns
 from tools.release.build_release import bake, sums
 from tools import warp_client
 
@@ -22,21 +24,25 @@ from tools import warp_client
 class ToolingTests(unittest.TestCase):
     def test_warp_rejects_hooks_and_public_endpoints(self):
         key = "A" * 43 + "="
+        routes = IPv4Network("0.0.0.0/0").address_exclude(IPv4Network("172.30.255.254/32"))
+        allowed = ", ".join([*(str(network) for network in routes), "::/1", "8000::/1"])
         text = f"""# Cloudy private WARP profile
 [Interface]
 PrivateKey = {key}
 Address = 10.73.0.2/32, fd43:6c6f:7564:2::2/128
 DNS = 10.73.0.1
-MTU = 1200
+MTU = 1280
 
 [Peer]
 PublicKey = {key}
 Endpoint = 172.30.255.254:51821
-AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1
+AllowedIPs = {allowed}
 PersistentKeepalive = 5
 """
         self.assertEqual(warp_client.profile(text, ".conf"), ("172.30.255.254", "10.73.0.1"))
-        for edit in (text + "PostUp = touch /tmp/cloudy\n", text.replace("172.30.255.254", "8.8.8.8")):
+        for edit in (text + "PostUp = touch /tmp/cloudy\n", text.replace("172.30.255.254", "8.8.8.8"),
+                     text.replace("MTU = 1280", "MTU = 1200"), text.replace(allowed, "0.0.0.0/0, ::/0"),
+                     text.replace(allowed, "0.0.0.0/1, ::/1, 8000::/1")):
             with self.assertRaises(ValueError):
                 warp_client.profile(edit, ".conf")
 
@@ -46,6 +52,19 @@ PersistentKeepalive = 5
         ]):
             with self.assertRaisesRegex(ValueError, "Traffic only"):
                 warp_client.baseline("172.30.255.254")
+
+    def test_warp_dns_ignores_disconnected_tap_lease(self):
+        lan = {"index": 3, "up": True, "dns": ("192.0.2.1",), "dns_suffix": ""}
+        tap = {"index": 7, "up": False, "dns": ("1.1.1.1",), "dns_suffix": ""}
+        self.assertEqual(effective_dns([lan, tap]), effective_dns([lan]))
+        self.assertNotEqual(effective_dns([lan, {**tap, "up": True}]), effective_dns([lan]))
+        self.assertNotEqual(effective_dns([{**lan, "dns": ("192.0.2.2",)}]), effective_dns([lan]))
+
+    def test_warp_waits_for_endpoint_only_when_requested(self):
+        with patch.object(warp_client, "route", return_value=3):
+            self.assertFalse(warp_client.verify("172.30.255.254", "10.73.0.1", 7, (), wait_for_warp=True))
+            with self.assertRaisesRegex(ValueError, "intercepted its own WARP endpoint"):
+                warp_client.verify("172.30.255.254", "10.73.0.1", 7, ())
 
     def test_wireguard_cleanup_runs_on_activation_failure(self):
         with patch.object(warp_client.sys, "platform", "linux"), patch.object(

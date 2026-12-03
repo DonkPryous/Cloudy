@@ -21,13 +21,14 @@ from tools.windows_security import private_directory
 MARKER = "# Cloudy private WARP profile"
 PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 WARP = re.compile(r"warp|cloudflare", re.I)
+WINDOWS_WARP_DNS = {"127.0.2.2", "127.0.2.3", "::ffff:7f00:202"}
 ROUTE_PROBES = ("1.1.1.1", "208.67.222.222", "2606:4700:4700::1111", "3000::1")
 WG_FORMAT = re.compile(
     rf"{MARKER}\n\[Interface\]\nPrivateKey = [\w+/]{{43}}=\n"
     r"Address = 10\.73\.0\.\d{1,3}/32, fd43:6c6f:7564:2::2/128\n"
-    r"DNS = 10\.73\.0\.1\nMTU = \d{3,4}\n\n\[Peer\]\n"
+    r"DNS = 10\.73\.0\.1\nMTU = (\d{4})\n\n\[Peer\]\n"
     r"PublicKey = [\w+/]{43}=\nEndpoint = ([\d.]+):(\d{1,5})\n"
-    r"AllowedIPs = 0\.0\.0\.0/1, 128\.0\.0\.0/1, ::/1, 8000::/1\nPersistentKeepalive = 5\n?"
+    r"AllowedIPs = ([0-9a-f./,: ]+)\nPersistentKeepalive = 5\n?"
 )
 OVPN_DIRECTIVES = {
     "client", "dev", "setenv", "disable-dco", "proto", "remote", "nobind",
@@ -45,7 +46,9 @@ def profile(text, extension):
         match = WG_FORMAT.fullmatch(text)
         if not match:
             raise ValueError("Expected an unchanged Cloudy WARP WireGuard export.")
-        host, port = match.groups()
+        mtu, host, port, allowed = match.groups()
+        if not 1280 <= int(mtu) <= 1500:
+            raise ValueError("The Cloudy WARP WireGuard profile needs a valid IPv6 interface MTU.")
         resolver = "10.73.0.1"
     elif extension == ".ovpn":
         directives, separator, inline = text.partition("\n<ca>\n")
@@ -68,7 +71,7 @@ def profile(text, extension):
             "client": "", "dev": "tun", "setenv": "opt windows-driver wintun",
             "pull-filter": 'ignore "redirect-gateway"', "redirect-gateway": "def1 local ipv6",
             "ifconfig-ipv6": "fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1",
-            "block-ipv6": "", "script-security": "0", "remote-cert-tls": "server",
+            "block-ipv6": "", "script-security": "1", "remote-cert-tls": "server",
         }
         remote = re.fullmatch(r"([\d.]+) (\d{1,5})", options.get("remote", ""))
         if (not remote or not all(options.get(k) == v for k, v in required.items())
@@ -85,6 +88,11 @@ def profile(text, extension):
         raise ValueError("Invalid private Cloudy endpoint.") from None
     if not any(endpoint in network for network in PRIVATE) or not 1 <= int(port) <= 65535:
         raise ValueError("Expected an RFC1918 Cloudy endpoint and a valid port.")
+    if extension == ".conf":
+        networks = IPv4Network("0.0.0.0/0").address_exclude(IPv4Network((endpoint, 32)))
+        expected = ", ".join([*(str(network) for network in networks), "::/1", "8000::/1"])
+        if allowed != expected:
+            raise ValueError("Expected a WireGuard route for every IPv4 address except the WARP endpoint.")
     return str(endpoint), resolver
 
 
@@ -144,7 +152,9 @@ def baseline(endpoint):
         if any(conflict.search(d["name"] + " " + d["description"]) and d["up"] and d["addresses"]
                for d in interfaces if d["index"] != via):
             raise ValueError("Another VPN adapter is active.")
-        dns = output("netsh.exe", "interface", "ipv4", "show", "dnsservers")
+        dns = windows.effective_dns(windows.adapters(include_ipv6=True))
+        if any(WINDOWS_WARP_DNS.intersection(servers) for _, servers, _ in dns):
+            raise ValueError("The WARP DNS proxy is still configured on an active adapter. Wait for Traffic only to finish applying.")
     else:
         links = json.loads(output("ip", "-j", "-d", "link", "show", "up"))
         if any(link["ifname"] != via and
@@ -168,6 +178,9 @@ def connection(path, name):
     if path.suffix == ".conf":
         if sys.platform == "win32":
             binary = native("C:/Program Files/WireGuard/wireguard.exe", "WireGuard LLC")
+            # The tunnel service runs as Local System and needs only this profile.
+            output("icacls.exe", path.parent, "/grant", "*S-1-5-18:(RX)")
+            output("icacls.exe", path, "/grant", "*S-1-5-18:(R)")
             up, down = (binary, "/installtunnelservice", path), (binary, "/uninstalltunnelservice", name)
         else:
             up, down = ("wg-quick", "up", path), ("wg-quick", "down", path)
@@ -206,8 +219,10 @@ def connection(path, name):
                 raise ValueError("OpenVPN did not complete graceful shutdown.") from None
 
 
-def verify(endpoint, resolver, via, before):
+def verify(endpoint, resolver, via, before, *, wait_for_warp=False):
     if route(endpoint) != via:
+        if wait_for_warp:
+            return False
         raise ValueError("The VPN intercepted its own WARP endpoint.")
     v4_left, v4_right, v6_left, v6_right = (route(target) for target in ROUTE_PROBES)
     if v4_left is None or v4_left != v4_right or v4_left in (via, before[0], before[1]):
@@ -218,10 +233,8 @@ def verify(endpoint, resolver, via, before):
         raise ValueError("The Cloudy DNS resolver does not route through the VPN.")
     if sys.platform == "win32":
         from tools.qualification.windows_network import adapters
-        name = next((d["name"] for d in adapters() if d["index"] == v4_left), "")
-        dns = output("netsh.exe", "interface", "ipv4", "show", "dnsservers", f"name={name}") if name else ""
-    else:
-        dns = output("resolvectl", "dns", v4_left)
+        return any(d["index"] == v4_left and d["up"] and resolver in d["dns"] for d in adapters())
+    dns = output("resolvectl", "dns", v4_left)
     return bool(re.search(rf"(?<![\d.]){re.escape(resolver)}(?![\d.])", dns))
 
 
@@ -235,6 +248,7 @@ def run(path, activate):
         print("READY — endpoint uses WARP in Traffic only mode. No VPN was activated.")
         return
     name = "cy" + secrets.token_hex(5)
+    windows_wireguard = sys.platform == "win32" and path.suffix == ".conf"
     with TemporaryDirectory(prefix="cloudy-warp-") as folder:
         prepared = private_directory(Path(folder)) / (name + path.suffix)
         descriptor = os.open(prepared, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -242,8 +256,13 @@ def run(path, activate):
             stream.write(text)
         try:
             with connection(prepared, name):
-                for _ in range(30):
-                    if verify(endpoint, resolver, via, routes):
+                ready_checks = 0
+                for attempt in range(30):
+                    if verify(endpoint, resolver, via, routes, wait_for_warp=windows_wireguard and attempt < 10):
+                        ready_checks += 1
+                    else:
+                        ready_checks = 0
+                    if ready_checks >= (3 if windows_wireguard else 1):
                         break
                     time.sleep(1)
                 else:
@@ -254,9 +273,12 @@ def run(path, activate):
                     raise ValueError("The system resolver failed over the Cloudy connection.") from None
                 input("Cloudy VPN active. Press Enter to disconnect.\n")
         finally:
-            for _ in range(5):
-                if baseline(endpoint) == before:
-                    break
+            for _ in range(20 if windows_wireguard else 5):
+                try:
+                    if baseline(endpoint) == before:
+                        break
+                except ValueError:
+                    pass
                 time.sleep(1)
             else:
                 raise ValueError("The previous routes or DNS did not return after disconnect.")

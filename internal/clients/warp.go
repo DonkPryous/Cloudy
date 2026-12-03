@@ -2,6 +2,7 @@ package clients
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,8 @@ func WarpNativeProfile(p Profile, ep config.Endpoint) (extension, text string, e
 			return "", "", errors.New("OpenVPN profile unavailable for the selected endpoint")
 		}
 		profile = strings.Replace(profile, "\nwindows-driver wintun\n", "\nsetenv opt windows-driver wintun\n", 1)
+		// OpenVPN uses system tools to configure and remove Windows IPv6 routes.
+		profile = strings.Replace(profile, "\nscript-security 0\n", "\nscript-security 1\n", 1)
 		return ".ovpn", "# Cloudy private WARP profile\npull-filter ignore \"redirect-gateway\"\nredirect-gateway def1 local ipv6\nifconfig-ipv6 fd43:6c6f:7564:1::2/64 fd43:6c6f:7564:1::1\nblock-ipv6\n" + profile, nil
 	}
 	if p.Service != "wireguard" {
@@ -56,5 +59,18 @@ func WarpNativeProfile(p Profile, ep config.Endpoint) (extension, text string, e
 			return "", "", errors.New("invalid WireGuard key")
 		}
 	}
-	return ".conf", fmt.Sprintf("# Cloudy private WARP profile\n[Interface]\nPrivateKey = %s\nAddress = %s, fd43:6c6f:7564:2::2/128\nDNS = 10.73.0.1\nMTU = %d\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1\nPersistentKeepalive = 5\n", private, addr, pub.MTU, pub.ServerKey, net.JoinHostPort(ep.Host, strconv.Itoa(int(ep.Port)))), nil
+	// The client interface also handles IPv6, even though the server only forwards IPv4.
+	mtu := max(pub.MTU, 1280)
+	// Use the sibling prefixes of the server address to cover every other IPv4 address.
+	// This keeps WireGuard's own packets out of the tunnel while WARP refreshes its route.
+	remoteBytes := remote.As4()
+	remoteBits := binary.BigEndian.Uint32(remoteBytes[:])
+	allowed := make([]string, 0, 34)
+	for bits := 1; bits <= 32; bits++ {
+		var sibling [4]byte
+		binary.BigEndian.PutUint32(sibling[:], remoteBits^(1<<(32-bits)))
+		allowed = append(allowed, netip.PrefixFrom(netip.AddrFrom4(sibling), bits).Masked().String())
+	}
+	allowed = append(allowed, "::/1", "8000::/1")
+	return ".conf", fmt.Sprintf("# Cloudy private WARP profile\n[Interface]\nPrivateKey = %s\nAddress = %s, fd43:6c6f:7564:2::2/128\nDNS = 10.73.0.1\nMTU = %d\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 5\n", private, addr, mtu, pub.ServerKey, net.JoinHostPort(ep.Host, strconv.Itoa(int(ep.Port))), strings.Join(allowed, ", ")), nil
 }
