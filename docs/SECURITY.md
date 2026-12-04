@@ -246,7 +246,7 @@ By default the public-wss carrier forwards to the TLS proxy with Cloudy's privat
 * **Who can try it.** The public hostname is reachable by anyone, so the proxy credentials are the only gate: keep the generated long random passwords and revoke unused clients. Cloudflare Access must not intercept `/ws`.
 * **Typed acknowledgement.** Selecting it needs a typed full-word `yes` to that statement (`insecure_accepted`); without it the configuration is rejected with `public-wss-insecure-unacknowledged`. An unknown `inner` value is refused.
 * **Unchanged limits.** The carrier still has one fixed loopback target: the panel (18888), bridge (18889) and engine API (18890) stay unreachable, and the same egress policy applies.
-* Status: rendering, validation and export are covered by tests; an end-to-end check through a real Cloudflare hostname is NOT_STARTED.
+* Status: rendering, validation and export are covered by tests. PASSED end to end on 4 December 2026 with Cloudy 0.6.0-rc2 in native Termux through a real Cloudflare hostname, using the exported one-line GOST command: an exact 5 MiB download and 3 MiB upload, remote name resolution, refused management listeners and a rejected wrong password (CONNECT 503).
 
 ## Owner panel sessions and password checks
 

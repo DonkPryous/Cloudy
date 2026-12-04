@@ -61,10 +61,11 @@ To roll back Termux, stop Cloudy, run `cloudy rollback` and start it again. Roll
 | Private HTTP, HTTPS and SOCKS | Verified | Verified |
 | Private WireGuard and OpenVPN TCP/UDP | Verified | Verified with the Cloudy 0.6.0 launcher |
 | HTTPS over public WebSocket | Verified | Verified on Cloudy 0.4.0. |
+| Plain HTTP over public WebSocket (not secure) | Verified | Not tested |
 | Direct LAN | Verified | Native Termux only. |
 
 The Podroid WebSocket check covered TLS certificate validation, DNS, a 5 MiB download, a 3 MiB upload, invalid credentials and attempts to reach the management listeners.
 
-The private VPN tests covered the same transfer sizes, plus phone egress, IPv6 confinement, and route and DNS restoration after disconnect. The Windows clients used WARP directly. The Linux clients ran in Docker through a relay on the Windows WARP host.
+The private VPN tests covered the same transfer sizes, plus phone egress, IPv6 confinement, and route and DNS restoration after disconnect. The Windows clients used WARP directly. The Linux clients ran in Docker through a relay on the Windows WARP host. On Cloudy 0.6.0, native Termux also passed the OpenVPN TCP and UDP profiles exported with `--format warp-native` through the managed Windows client, with the same transfer sizes, VPN adapter byte counts, refused management listeners and route and DNS restoration.
 
 The VPS relay and browser-based Cloudflare login remain outside the verified paths. A fully unrooted device and lifecycle and soak testing are still pending.
