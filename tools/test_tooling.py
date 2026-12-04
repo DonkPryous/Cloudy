@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -312,6 +313,12 @@ synthetic-test-credential
     def test_gost_config_retarget_only_changes_known_fields(self):
         self.assertEqual(wss.retarget({"ca": "C:/x/ca.pem", "listen": "127.0.0.1:28080"}, "C:/x/ca.pem", bad=True),
                          {"ca": "/w/ca.pem", "listen": "127.0.0.1:28081"})
+
+    def test_cloudflare_inventory_runs_as_a_script(self):
+        script = ROOT / "tools" / "cloudflare" / "inventory.py"
+        result = subprocess.run([sys.executable, str(script), "--help"], cwd=script.parent,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
