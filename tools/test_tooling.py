@@ -242,6 +242,23 @@ synthetic-test-credential
             self.assertFalse(destination_blocked({"http": code, "curl_exit": 0}))
         self.assertFalse(destination_blocked({"http": 0, "curl_exit": 28}))
         self.assertTrue(destination_blocked({"http": 0, "curl_exit": 52}))
+        self.assertTrue(destination_blocked({"http": 0, "curl_exit": 7, "connect": 407}))
+        self.assertFalse(destination_blocked({"http": 0, "curl_exit": 7, "connect": 0}))
+
+    def test_plain_wss_script_keeps_the_exported_command_out_of_argv(self):
+        from tools.qualification.wss import plain_script
+        command = 'gost -L http://127.0.0.1:1083 -F "wss://me-http:s3cret@cloudy.example.com:443?path=/ws"'
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            plain_script(directory, {"service": "http", "material": {"gost-command": command}})
+            script = (directory / "run.sh").read_bytes().decode()
+        self.assertNotIn("\r", script)
+        good, bad = script.splitlines()
+        self.assertEqual(good, command.replace(":1083", ":28080") + " >/dev/null 2>&1 &")
+        self.assertIn("127.0.0.1:28081", bad)
+        self.assertNotIn("s3cret", bad)
+        with tempfile.TemporaryDirectory() as name, self.assertRaises(ValueError):
+            plain_script(Path(name), {"service": "http", "material": {"gost-command": "gost -C x; rm -rf /"}})
 
     def test_known_digests_and_path_spaces(self):
         self.assertIn("@sha256:", toolchain()["GO_IMAGE"])

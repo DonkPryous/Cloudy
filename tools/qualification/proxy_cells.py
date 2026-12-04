@@ -31,11 +31,14 @@ def protected_result(value, proof_path=None):
     print(data)
 
 
-def measure(result):
+def measure(result, curl=False):
     try:
         status, down, up, seconds, *extra = result.stdout.decode("ascii").split()
-        return {"http": int(status), "down": int(down), "up": int(up), "seconds": float(seconds),
-                "curl_exit": int(extra[0]) if extra else result.returncode}
+        value = {"http": int(status), "down": int(down), "up": int(up), "seconds": float(seconds),
+                 "curl_exit": result.returncode if curl or not extra else int(extra[0])}
+        if curl and extra:
+            value["connect"] = int(extra[0])
+        return value
     except (ValueError, UnicodeError):
         raise ValueError("Proxy probe returned an invalid receipt.") from None
 
@@ -43,17 +46,21 @@ def measure(result):
 def destination_blocked(result):
     # An HTTP response, including a 401 or 404, can come from a reached private server.
     # Curl reports refusal or early close separately from timeout and name resolution failure.
-    return result["http"] == 0 and result["curl_exit"] in (1, 52, 55, 56, 97)
+    # A CONNECT answered with 4xx/5xx by the proxy itself is a refusal too (curl 8.22
+    # reports a 407 as exit 7, older releases as 56).
+    if result["http"] != 0:
+        return False
+    return result["curl_exit"] in (1, 52, 55, 56, 97) or 400 <= result.get("connect", 0) < 600
 
 
 def curl_probe(scheme, endpoint, port, username, password, url, timeout=60, upload=None):
     destination = f"{scheme}://{endpoint}:{port}"
     options = f"proxy = {json.dumps(destination)}\nproxy-user = {json.dumps(username+':'+password)}\n"
     args = ["curl", "--disable", "--config", "-", "--silent", "--output", os.devnull,
-            "--write-out", FORMAT, "--max-time", timeout, "--noproxy", "", "--proxytunnel"]
+            "--write-out", FORMAT + " %{http_connect}", "--max-time", timeout, "--noproxy", "", "--proxytunnel"]
     if upload is not None:
         args.extend(["--request", "POST", "--data-binary", f"@{upload}"])
-    return measure(quiet([*args, url], data=options.encode(), timeout=timeout + 5, check=False))
+    return measure(quiet([*args, url], data=options.encode(), timeout=timeout + 5, check=False), curl=True)
 
 
 def proxy_probe(client, directory, value, url, *, bad=False, timeout=60, upload=None):
