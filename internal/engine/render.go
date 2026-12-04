@@ -224,7 +224,7 @@ func Render(c config.Config, secrets map[string]string, o Options) ([]byte, erro
 	}
 	if t.PublicWSS.Enabled {
 		for _, svc := range c.Services {
-			if svc.ID == "https" && svc.Enabled {
+			if svc.ID == t.PublicWSS.Service() && svc.Enabled {
 				rules = append(rules, serviceRoute(publicTag, "127.0.0.1", config.EffectiveCarrierPort(t.PublicWSS), "tcp"))
 			}
 		}

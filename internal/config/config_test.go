@@ -127,6 +127,7 @@ func TestErrorCodesAreStableAndExplained(t *testing.T) {
 		ErrTransportRequired:    "transport-missing",
 		ErrServiceUnreachable:   "service-unreachable",
 		ErrTunnelShared:         "cloudflare-tunnel-shared",
+		ErrPublicWSSInsecure:    "public-wss-insecure-unacknowledged",
 		ErrDirectExposure:       "direct-exposure-unacknowledged",
 		ErrDirectCleartext:      "direct-cleartext-unacknowledged",
 		ErrDirectTarget:         "direct-target-incomplete",

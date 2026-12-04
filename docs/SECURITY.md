@@ -238,6 +238,16 @@ Every service is defined once on phone loopback; transports are entry paths (`do
 * **Podroid** cannot use `lan` (the container publishes no service ports); `vps-relay` only makes outbound connections. The only port a Podroid container can publish is the opt-in HTTPS owner panel (`cloudy-podroid panel enable`, typed `yes`, TLS 1.3 with a private CA, login backoff per source address, Host/Origin checks); Podroid forwards bind every phone interface, so that panel is LAN-visible by design. Under that NAT every LAN client may reach the controller from one source address, so they all share one backoff: a LAN attacker can keep the owner waiting (never get in).
 * Status: `direct/lan` was exercised on the home LAN with official OpenVPN and WireGuard clients on 1 December 2026; `vps-relay` has not been verified on a real VPS. Neither has had a separate external-attacker or Internet-exposure test.
 
+## Public WSS plain HTTP inner mode
+
+By default the public-wss carrier forwards to the TLS proxy with Cloudy's private CA, so Cloudflare's outer TLS termination sees only encrypted bytes. The opt-in plain mode (`inner: "http"`) forwards the same fixed WebSocket carrier to the plain HTTP proxy instead, for clients that need a single `gost -L http://127.0.0.1:1083 -F "wss://USER:PASS@HOST:443?path=/ws"` command. Public WSS then offers `http` only, and https is no longer reachable through it.
+
+* **What it exposes.** Cloudflare terminates the outer TLS and can read the proxy username and password, every CONNECT target and any proxied traffic that is not itself TLS. A client using `ws://` on port 80 sends all of that as plaintext across the Internet.
+* **Who can try it.** The public hostname is reachable by anyone, so the proxy credentials are the only gate: keep the generated long random passwords and revoke unused clients. Cloudflare Access must not intercept `/ws`.
+* **Typed acknowledgement.** Selecting it needs a typed full-word `yes` to that statement (`insecure_accepted`); without it the configuration is rejected with `public-wss-insecure-unacknowledged`. An unknown `inner` value is refused.
+* **Unchanged limits.** The carrier still has one fixed loopback target: the panel (18888), bridge (18889) and engine API (18890) stay unreachable, and the same egress policy applies.
+* Status: rendering, validation and export are covered by tests; an end-to-end check through a real Cloudflare hostname is NOT_STARTED.
+
 ## Owner panel sessions and password checks
 
 * **The cookie alone is not enough.** Cookies are not isolated by port, so another app on `127.0.0.1` can read the panel's session cookie. Login therefore also returns a per-session secret (`csrf_token`) exactly once, and every API call, reads included, must carry it in `X-CSRF-Token`; the controller stores only its SHA-256, no endpoint returns it again, and a request with only the cookie neither reads, writes, signs out nor slides the session. The panel keeps the secret in browser memory only (no web storage). Trade-off: reloading the page loses it, so the panel shows the login screen again; the server-side session (7 days idle, 30 at most, kept across controller restarts) still serves the page that signed in.

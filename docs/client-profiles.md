@@ -32,7 +32,7 @@ The local API does the same with `POST /api/v1/clients/NAME/export?transport=NAM
 | Transport | Endpoint written into the profile | Services |
 |---|---|---|
 | `private` | the private virtual IP (default `172.30.255.254`) and the service's own port; the client must run Cloudflare One/WARP | all enabled services |
-| `public-wss` | the public hostname, port 443, `server_name` = hostname, marked `gost-wss-mandatory-inner-https` (needs the GOST helper, see below) | https only |
+| `public-wss` | the public hostname, port 443, path `/ws`, `server_name` = hostname, marked `gost-wss-mandatory-inner-https` (needs the GOST helper, see below); in the plain inner mode marked `gost-ws-plain-http-INSECURE` with a ready `gost-command` | https only, or http only in the plain inner mode |
 | `direct` | the advertised host or IP and the **public port** (the service's port unless you chose another) | the services offered on direct (default https, OpenVPN UDP/TCP, WireGuard) |
 
 For HTTPS the profile's server name follows the endpoint host, and the stored certificate covers every transport name; if you change the virtual IP, hostname or advertised host, `cloudy configure` regenerates the CA and certificate and HTTPS clients must export again. WireGuard profiles carry `endpoint` as `HOST:PORT`; OpenVPN `.ovpn` profiles take their `remote` line and `peer-fingerprint` from the exported endpoint. A direct profile reaches the phone without Cloudflare, so it works from any network that can reach the router or VPS and needs no WARP client. `http` and `socks` clients are offered on direct only after the separate cleartext acknowledgement (`docs/SECURITY.md`).
@@ -102,6 +102,18 @@ The named Tunnel hostname carries an opaque fixed WebSocket stream to the phone'
 Run the pinned GOST with that file. Local HTTP127.0.0.1:28080 and SOCKS TCP127.0.0.1:21080 use a mandatory TLS HTTP CONNECT chain through the raw WSS carrier127.0.0.1:19001. Both outer WSS and inner TLS enforce `secure:true` and independent expected server names. The inner CA is explicit, so Cloudflare's outer TLS termination does not decrypt the inner proxy session. GOST's fixed raw stream targets the phone's configured HTTPS proxy, with a WebSocket carrier on the configured origin port. Both WS ends use `/ws`. Discard raw process stdout/stderr; never use configuration-dump commands on real credential files.
 
 This public profile is TCP only; it does not establish public UDP/WireGuard support or permit unrestricted streaming. Applicable Cloudflare public-route restrictions still apply. Cloudflare One private routing is a separate supported transport selection with an enrolled One Client and a narrow private route; One/WARP alone does not make the phone the Internet exit. See [device compatibility](install.md#compatibility) for the native public WebSocket test and the open Podroid test.
+
+### Plain HTTP proxy over public WSS (NOT secure)
+
+`cloudy configure` (inner protection 2) and the panel's public WSS form can put the plain HTTP proxy behind the carrier instead of the TLS proxy, after a typed `yes`. Public WSS then carries the `http` service only. Export an http client with `--transport public-wss`; the private file holds a ready command with the client's credentials:
+
+```sh
+gost -L http://127.0.0.1:1083 -F "wss://USER:PASS@HOST:443?path=/ws"
+```
+
+Applications then use `127.0.0.1:1083` as an HTTP proxy. Port 443 with `wss://` keeps the Internet leg inside Cloudflare's TLS. `ws://USER:PASS@HOST:80?path=/ws` also works when the hostname accepts plain HTTP, but then everything is plaintext end to end.
+
+**This mode is not secure.** Cloudflare terminates the outer TLS, so it can read the proxy username and password, every CONNECT target and any proxied traffic that is not itself TLS. On port 80 anyone on the path can read the same. The public hostname is reachable by anyone, so keep the generated long random password and revoke clients you no longer use. Use the default TLS mode whenever the client can run the GOST helper above. See [SECURITY.md](SECURITY.md#public-wss-plain-http-inner-mode).
 
 For the private One Client profile, helper generation explicitly selects `--transport cloudflare-private --phone 172.30.255.254`. It accepts an exact RFC1918 IPv4 endpoint only; untyped private endpoints, public/loopback/link-local/unspecified addresses and IPv6 are rejected. `--transport` has no default and `cloudflare-private` is the only accepted value; the removed `tailscale` value is rejected. This selection applies to SOCKS/UoT and fixed WireGuard/OpenVPN forwarding; it does not enroll the One Client or change split-tunnel routes.
 

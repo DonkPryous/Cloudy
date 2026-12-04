@@ -25,8 +25,18 @@ use it, but the port is reachable from any network the phone is on.`
 const transportMenu = `
 Transports (any combination):
   1  private     Cloudflare One/WARP clients reach the phone on a private address
-  2  public-wss  any client reaches https://HOST/ws through a public Cloudflare hostname (HTTPS proxy only)
+  2  public-wss  any client reaches https://HOST/ws through a public Cloudflare hostname (one proxy: HTTPS, or plain HTTP)
   3  direct      no Cloudflare: your router forwards ports to the phone, or your own VPS relays them`
+
+const publicWSSInner = `Inner protection behind the public hostname:
+  1  TLS with private CA (recommended)   the HTTPS proxy; Cloudflare sees only encrypted bytes
+  2  plain HTTP proxy (NOT secure)       one GOST command: gost -L http://127.0.0.1:1083 -F "wss://USER:PASS@HOST:443?path=/ws"`
+
+const publicWSSPlain = `The plain HTTP proxy is NOT secure. Cloudflare terminates the outer TLS and can see
+the proxy username and password, the CONNECT targets and any traffic that is not
+itself TLS. With ws:// on port 80 everything, credentials included, is plaintext
+on the Internet. The public hostname is reachable by anyone, so use a long random
+password (Cloudy generates one for each client).`
 
 const directExposure = `Direct transport: the selected services are reachable from OUTSIDE Cloudflare. With a
 router (lan) the router's port forwards put them on the Internet; with a VPS
@@ -133,10 +143,10 @@ func (c *cli) configureWith(dir, tokenFile string, reset, quick bool) error {
 		}
 	}
 	if picked[config.TransportPublicWSS] {
-		if e = c.askPublicWSS(&cfg, &store, tokenFile); e != nil {
+		if e = c.askPublicWSS(&cfg, &store, tokenFile, quick); e != nil {
 			return e
 		}
-		c.say("\nPublic WSS carries a TCP proxy only: it offers just the HTTPS proxy. The other services are offered only by the other transports you selected.")
+		c.say("\nPublic WSS carries a TCP proxy only: it offers just the %s. The other services are offered only by the other transports you selected.", config.ServiceLabels[cfg.Transports.PublicWSS.Service()])
 	}
 	if picked[config.TransportDirect] {
 		d, e := c.askDirect(cfg, quick)
@@ -400,7 +410,9 @@ func (c *cli) askPrivate(cfg *config.Config, store *secrets.Store, tokenFile str
 	return e
 }
 
-func (c *cli) askPublicWSS(cfg *config.Config, store *secrets.Store, tokenFile string) error {
+// askPublicWSS collects the public-wss transport. The quick setup keeps the
+// recommended TLS inner proxy; the full guide also offers the insecure plain one.
+func (c *cli) askPublicWSS(cfg *config.Config, store *secrets.Store, tokenFile string, quick bool) error {
 	c.say("\nPublic WSS transport (public Cloudflare hostname)")
 	old := cfg.Transports.PublicWSS
 	token, e := c.askToken(*store, admin.PublicTokenRef, tokenFile)
@@ -420,10 +432,32 @@ func (c *cli) askPublicWSS(cfg *config.Config, store *secrets.Store, tokenFile s
 	if pe != nil {
 		port = -1 // refused by SetPublicWSS with its message
 	}
-	if e = admin.SetPublicWSS(cfg, store, admin.PublicWSSInput{Token: token, Hostname: host, CarrierPort: port}); e != nil {
+	in := admin.PublicWSSInput{Token: token, Hostname: host, CarrierPort: port}
+	if !quick {
+		c.say("%s", publicWSSInner)
+		def := 1
+		if old.Inner == config.PublicWSSInnerHTTP {
+			def = 2
+		}
+		n, e := c.askNumbers("Inner protection", []int{def}, 2, true)
+		if e != nil {
+			return e
+		}
+		if n[0] == 2 {
+			c.say("\n%s", publicWSSPlain)
+			if in.InsecureAccepted, e = c.confirmYes("Use the plain HTTP proxy anyway?"); e != nil {
+				return e
+			}
+			if !in.InsecureAccepted {
+				return errors.New("plain HTTP inner proxy not confirmed; nothing was changed (choose 1 for the TLS proxy)")
+			}
+			in.Inner = config.PublicWSSInnerHTTP
+		}
+	}
+	if e = admin.SetPublicWSS(cfg, store, in); e != nil {
 		return e
 	}
-	cfg.Transports.PublicWSS.PolicyVerified, e = c.confirmPolicy("Only intended traffic may reach " + cfg.Transports.PublicWSS.Hostname + ": Access must not intercept the /ws WebSocket path, and the inner TLS proxy credentials are the real gate.")
+	cfg.Transports.PublicWSS.PolicyVerified, e = c.confirmPolicy("Only intended traffic may reach " + cfg.Transports.PublicWSS.Hostname + ": Access must not intercept the " + config.PublicWSSPath + " WebSocket path, and the inner proxy credentials are the real gate.")
 	return e
 }
 

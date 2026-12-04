@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"strconv"
 
 	"github.com/DonkPryous/Cloudy/internal/config"
 	"github.com/DonkPryous/Cloudy/internal/secrets"
 )
+
+// PlainWSSWarning is written into a public-wss profile of the plain HTTP proxy.
+const PlainWSSWarning = "NOT secure: Cloudflare terminates the outer TLS and can read the proxy username and password, the CONNECT targets and any traffic that is not itself TLS. ws://HOST:80 also works, but then everything is plaintext on the Internet. Anyone can reach the public hostname: keep a long random password."
 
 type Profile struct {
 	ID       string            `json:"id"`
@@ -80,6 +84,11 @@ func ExportVia(c config.Config, store secrets.Store, id, transport string) (Prof
 		if p.Material["public-profile"], e = retarget(p.Material["public-profile"], p.Service, ep); e != nil {
 			return p, e
 		}
+		if ep.Transport == config.TransportPublicWSS && p.Service == "http" {
+			// One GOST command for the plain inner mode: a local proxy forwarding over wss.
+			remote := url.URL{Scheme: "wss", User: url.UserPassword(p.Material["username"], p.Material["password"]), Host: net.JoinHostPort(ep.Host, strconv.Itoa(int(ep.Port))), RawQuery: "path=" + config.PublicWSSPath}
+			p.Material["gost-command"] = `gost -L http://127.0.0.1:1083 -F "` + remote.String() + `"`
+		}
 	} else if transport != "" || !errors.Is(e, config.ErrTransportUnavailable) {
 		return p, e
 	}
@@ -119,10 +128,13 @@ func retarget(profile, service string, ep config.Endpoint) (string, error) {
 		if service == "https" {
 			m["server_name"] = ep.Host
 		}
-		if ep.Transport == config.TransportPublicWSS {
-			m["transport"] = "gost-wss-mandatory-inner-https"
-		} else {
+		switch {
+		case ep.Transport != config.TransportPublicWSS:
 			delete(m, "transport")
+		case service == "http":
+			m["transport"], m["path"], m["warning"] = "gost-ws-plain-http-INSECURE", config.PublicWSSPath, PlainWSSWarning
+		default:
+			m["transport"], m["path"] = "gost-wss-mandatory-inner-https", config.PublicWSSPath
 		}
 	}
 	raw, e := json.Marshal(m)

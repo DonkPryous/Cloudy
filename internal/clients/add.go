@@ -80,7 +80,7 @@ func Add(cfg *config.Config, store *secrets.Store, service, id, endpoint string,
 		endpoint = DefaultEndpoint(*cfg, service)
 	}
 	if endpoint == "" {
-		return res, config.Input("no-transport-offers-service", "no enabled transport offers "+service+" yet (public WSS carries only the https proxy); run cloudy configure, or pass --endpoint HOST_OR_IP")
+		return res, config.Input("no-transport-offers-service", "no enabled transport offers "+service+" yet (public WSS carries one proxy: https, or http in its insecure plain mode); run cloudy configure, or pass --endpoint HOST_OR_IP")
 	}
 	if !ValidEndpoint(endpoint) {
 		return res, config.Input("endpoint-invalid", "endpoint must be a hostname or IP without scheme/port")

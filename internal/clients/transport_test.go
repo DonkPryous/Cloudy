@@ -149,6 +149,35 @@ func TestExportDefaultsAndRefusals(t *testing.T) {
 	}
 }
 
+func TestPlainPublicWSSExportCarriesTheGOSTCommand(t *testing.T) {
+	c, store := transportFixture()
+	c.Services[c.ServiceIndex("http")].Users = []config.User{{ID: "hal", Username: "hal", PasswordRef: "client-hal-password"}}
+	store.Values["client-hal-password"] = "hal/secret"
+	store.Values["client-hal-public-profile"] = `{"service":"http","endpoint":"172.30.255.254","port":18080}`
+	if _, e := ExportVia(c, store, "hal", "public-wss"); !errors.Is(e, config.ErrTransportUnavailable) {
+		t.Fatalf("tls mode does not carry http: %v", e)
+	}
+	c.Transports.PublicWSS.Inner, c.Transports.PublicWSS.InsecureAccepted = config.PublicWSSInnerHTTP, true
+	p, e := ExportVia(c, store, "hal", "public-wss")
+	if e != nil {
+		t.Fatal(e)
+	}
+	m := publicProfile(t, p)
+	if m["endpoint"] != "cloudy.example.org" || m["port"] != float64(443) || m["path"] != "/ws" || m["transport"] != "gost-ws-plain-http-INSECURE" || m["warning"] != PlainWSSWarning {
+		t.Fatalf("plain profile: %v", m)
+	}
+	if want := `gost -L http://127.0.0.1:1083 -F "wss://hal:hal%2Fsecret@cloudy.example.org:443?path=/ws"`; p.Material["gost-command"] != want {
+		t.Fatalf("command %q", p.Material["gost-command"])
+	}
+	if strings.Contains(p.Material["public-profile"], "secret") {
+		t.Fatal("the public profile carries the password")
+	}
+	// Other transports get neither the command nor the warning.
+	if p, e = ExportVia(c, store, "hal", "private"); e != nil || p.Material["gost-command"] != "" || publicProfile(t, p)["warning"] != nil || publicProfile(t, p)["transport"] != nil {
+		t.Fatalf("private: %v %v", p.Material, e)
+	}
+}
+
 func TestOpenVPNExportUsesTheTransportEndpoint(t *testing.T) {
 	cfg, store := ovpnFixture(t)
 	i := indexOfService(cfg, "openvpn-udp")

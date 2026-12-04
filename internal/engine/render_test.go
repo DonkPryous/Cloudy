@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/DonkPryous/Cloudy/internal/config"
 	"github.com/DonkPryous/Cloudy/internal/hostaddr"
 	"strings"
@@ -158,6 +159,47 @@ func TestConfigurableCarrierPort(t *testing.T) {
 	c.Services[1].Port = 48081
 	if config.Validate(c) == nil {
 		t.Fatal("service may collide with carrier")
+	}
+}
+
+// TestCarrierTargetFollowsInner: the same carrier forwards to the TLS proxy by
+// default and to the plain HTTP proxy only in the acknowledged inner http mode;
+// the panel and engine API ports are never a target.
+func TestCarrierTargetFollowsInner(t *testing.T) {
+	c := config.Defaults()
+	c.Transports.PublicWSS = config.PublicWSS{Tunnel: config.Tunnel{Enabled: true, TokenRef: "test-token", AccountID: strings.Repeat("a", 32), TunnelID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", PolicyVerified: true}, Hostname: "cloudy.example.com"}
+	users := []config.User{{ID: "test-owner", Username: "test-owner", PasswordRef: "test-password"}}
+	c.Services[0].Enabled, c.Services[0].Users = true, users
+	c.Services[1].Enabled, c.Services[1].Users, c.Services[1].CertificateRef, c.Services[1].PrivateKeyRef = true, users, "test-cert", "test-key"
+	target := func() string {
+		t.Helper()
+		raw, e := RenderCarrier(c)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, port := range []string{"18888", "18889", "18890"} {
+			if strings.Contains(string(raw), "127.0.0.1:"+port) {
+				t.Fatalf("carrier reaches management port %s", port)
+			}
+		}
+		return string(raw)
+	}
+	c.Services[0].Enabled = false
+	if got := target(); !strings.Contains(got, "127.0.0.1:18443") || !strings.Contains(got, `"path": "/ws"`) || strings.Contains(got, "127.0.0.1:18080") {
+		t.Fatalf("tls mode: %s", got)
+	}
+	c.Services[0].Enabled, c.Services[1].Enabled = true, false
+	c.Transports.PublicWSS.Inner = config.PublicWSSInnerHTTP
+	if _, e := RenderCarrier(c); !errors.Is(e, config.ErrPublicWSSInsecure) {
+		t.Fatalf("plain mode without the acknowledgement: %v", e)
+	}
+	c.Transports.PublicWSS.InsecureAccepted = true
+	if got := target(); !strings.Contains(got, "127.0.0.1:18080") || strings.Contains(got, "127.0.0.1:18443") || !strings.Contains(got, "inner-http-proxy") {
+		t.Fatalf("plain mode: %s", got)
+	}
+	secrets := map[string]string{"test-token": fixtureTunnelToken(c.Transports.PublicWSS.Tunnel), "test-password": "test-only-password"}
+	if _, e := Render(c, secrets, Options{StateDir: t.TempDir(), APISecret: strings.Repeat("A", 32)}); e != nil {
+		t.Fatalf("plain mode engine: %v", e)
 	}
 }
 

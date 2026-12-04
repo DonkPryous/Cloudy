@@ -34,12 +34,16 @@ type PrivateInput struct {
 }
 
 // PublicWSSInput is the public-wss transport. CarrierPort 0 keeps the current
-// (or default) local origin port.
+// (or default) local origin port. Inner "" or "tls" keeps the TLS proxy with the
+// private CA; "http" selects the plain HTTP proxy, which needs InsecureAccepted
+// (the owner's typed yes), or validation fails with public-wss-insecure-unacknowledged.
 type PublicWSSInput struct {
-	Token          string `json:"token"`
-	Hostname       string `json:"hostname"`
-	CarrierPort    int    `json:"carrier_port"`
-	PolicyVerified bool   `json:"policy_verified"`
+	Token            string `json:"token"`
+	Hostname         string `json:"hostname"`
+	CarrierPort      int    `json:"carrier_port"`
+	PolicyVerified   bool   `json:"policy_verified"`
+	Inner            string `json:"inner"`
+	InsecureAccepted bool   `json:"insecure_accepted"`
 }
 
 // ParseConnectorToken extracts the account and tunnel pins from a Cloudflare
@@ -124,8 +128,16 @@ func SetPublicWSS(cfg *config.Config, store *secrets.Store, in PublicWSSInput) e
 	if port < 1024 || port > 65535 {
 		return config.Input("carrier-port-invalid", "the origin port must be a number between 1024 and 65535, the port in http://127.0.0.1:PORT of the tunnel's public hostname")
 	}
+	w := config.PublicWSS{Tunnel: t, Hostname: host, CarrierPort: uint16(port)}
+	switch in.Inner {
+	case "", config.PublicWSSInnerTLS:
+	case config.PublicWSSInnerHTTP:
+		w.Inner, w.InsecureAccepted = in.Inner, in.InsecureAccepted
+	default:
+		return config.Input("public-wss-inner-invalid", "inner protection must be tls (TLS proxy with the private CA) or http (plain HTTP proxy, not secure)")
+	}
 	store.Values[PublicTokenRef] = token
-	cfg.Transports.PublicWSS = config.PublicWSS{Tunnel: t, Hostname: host, CarrierPort: uint16(port)}
+	cfg.Transports.PublicWSS = w
 	return nil
 }
 

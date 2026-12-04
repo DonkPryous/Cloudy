@@ -61,6 +61,27 @@ function publicForm(): VNode {
       inputmode: 'numeric',
       hint: `In the tunnel's public hostname settings, point the hostname at http://127.0.0.1:${f.carrierPort || 'PORT'}.`,
     }),
+    selectField(
+      'public-inner',
+      'Inner protection',
+      f.inner,
+      [
+        ['tls', 'TLS with private CA (recommended)'],
+        ['http', 'Plain HTTP proxy (NOT secure)'],
+      ],
+      (v) => {
+        if (v === 'tls') f.inner = 'tls';
+        else if (f.insecure) f.inner = 'http';
+        else
+          askYes(ACK.plainWss, () => {
+            f.inner = 'http';
+            f.insecure = true;
+            rerender();
+          });
+      },
+      'TLS: clients use the HTTPS proxy through the GOST helper. Plain: one GOST command, gost -L http://127.0.0.1:1083 -F "wss://USER:PASS@HOST:443?path=/ws", but Cloudflare can read the credentials and traffic.',
+    ),
+    f.inner === 'http' ? ackRow('public-insecure', ACK.plainWss, f.insecure, (v) => (f.insecure = v)) : null,
     ackRow('public-policy', ACK.policy, f.policy, (v) => (f.policy = v)),
   );
 }
@@ -134,7 +155,10 @@ function directForm(): VNode {
 function summaryLine(id: TransportId): string {
   const t = state.config?.transports;
   if (id === 'private') return t?.private?.enabled ? `Virtual IP ${t.private.virtual_ip}` : '';
-  if (id === 'public-wss') return t?.public_wss?.enabled ? `https://${t.public_wss.hostname}, origin port ${t.public_wss.carrier_port || 18081}` : '';
+  if (id === 'public-wss')
+    return t?.public_wss?.enabled
+      ? `${t.public_wss.inner === 'http' ? `wss://${t.public_wss.hostname}/ws, plain HTTP proxy (NOT secure)` : `https://${t.public_wss.hostname}`}, origin port ${t.public_wss.carrier_port || 18081}`
+      : '';
   const d = t?.direct;
   if (!d?.enabled) return '';
   return `${d.variant === 'vps-relay' ? `VPS relay ${d.relay?.endpoint ?? ''}` : `Router/LAN, listening on ${d.listen}`}, advertised as ${d.advertise}`;

@@ -36,7 +36,7 @@ const httpsOnly = "y\n\n\nn\nn\nn\n"
 
 func TestConfigureSeveralCloudflareTransports(t *testing.T) {
 	dir := setupDir(t)
-	c, out := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\nyes\nn\ny\n\n\nn\nn\nn\nn\n", "")
+	c, out := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\n\nyes\nn\ny\n\n\nn\nn\nn\nn\n", "")
 	tokens(c, testToken(t), publicTestToken(t))
 	if e := c.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out)
@@ -58,7 +58,7 @@ func TestConfigureSeveralCloudflareTransports(t *testing.T) {
 	}
 	// The same token for both transports is two connectors on one tunnel: refused, nothing changes.
 	dir2 := setupDir(t)
-	c2, _ := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\nyes\nn\ny\n\n\nn\nn\nn\nn\n", testToken(t))
+	c2, _ := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\n\nyes\nn\ny\n\n\nn\nn\nn\nn\n", testToken(t))
 	if e := c2.configure(dir2, ""); e == nil || !strings.Contains(e.Error(), "same tunnel") || !strings.Contains(e.Error(), "nothing was changed") {
 		t.Fatalf("shared tunnel accepted: %v", e)
 	}

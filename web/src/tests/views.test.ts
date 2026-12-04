@@ -221,6 +221,33 @@ test('direct: choosing HTTP asks for the cleartext yes first, and exposure needs
   assert.equal(body.variant, 'lan');
 });
 
+test('public-wss: choosing the plain HTTP proxy asks for the typed yes before anything changes', async () => {
+  const { calls } = install({ 'PUT /transports/public-wss': { body: { completed: true } } });
+  await signedIn();
+  openTransport('public-wss');
+  const f = state.forms.publicWss;
+  f.token = 'connector-token-fixture';
+  f.hostname = 'cloudy.example.com';
+  f.policy = true;
+  const choose = () => (byId(transportsTab(), 'public-inner')?.props.onchange as (e: unknown) => void)({ target: { value: 'http' } });
+  choose();
+  assert.equal(f.inner, 'tls', 'not switched before the confirmation');
+  assert.match(textOf(dialogView()), /NOT secure/);
+  assert.match(textOf(dialogView()), /username and password, the CONNECT targets/);
+  closeDialog();
+  assert.equal(f.inner, 'tls');
+  choose();
+  type(dialogView(), 'dialog-typed', 'yes');
+  confirmDialog();
+  assert.equal(f.inner, 'http');
+  assert.equal(f.insecure, true);
+  assert.ok(byId(transportsTab(), 'public-insecure'), 'the confirmed statement stays visible and can be withdrawn');
+  await saveTransport('public-wss');
+  const put = mutations(calls).at(-1);
+  assert.equal(put?.path, '/transports/public-wss');
+  assert.deepEqual(put?.body, { token: 'connector-token-fixture', hostname: 'cloudy.example.com', carrier_port: 18081, policy_verified: true, inner: 'http', insecure_accepted: true });
+});
+
 test('the transports tab shows the service x transport matrix with the reason a path is off', async () => {
   install();
   await signedIn();

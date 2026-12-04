@@ -479,6 +479,22 @@ func TestTransportEditReissuesTheHTTPSCertificate(t *testing.T) {
 	}
 }
 
+// The plain inner mode of public-wss is refused without the typed acknowledgement and stored with it.
+func TestPublicWSSPlainModeNeedsTheAcknowledgement(t *testing.T) {
+	s := managedServer(t)
+	o := newOwner(t, s)
+	public := `{"token":"` + connectorToken(t, testAccount, testTunnel1) + `","hostname":"cloudy.example.com","policy_verified":true,"inner":"http"`
+	o.refused("PUT", "/api/v1/transports/public-wss", public+`}`, 422, "public-wss-insecure-unacknowledged")
+	o.refused("PUT", "/api/v1/transports/public-wss", strings.Replace(public, `"http"`, `"socks"`, 1)+`,"insecure_accepted":true}`, 422, "public-wss-inner-invalid")
+	if cfg, _ := o.stored(); cfg.Transports.PublicWSS.Enabled {
+		t.Fatal("a refused request enabled the transport")
+	}
+	o.applied("PUT", "/api/v1/transports/public-wss", public+`,"insecure_accepted":true}`)
+	if cfg, _ := o.stored(); cfg.Transports.PublicWSS.Inner != "http" || !cfg.Transports.PublicWSS.InsecureAccepted || len(cfg.Offering("http")) != 1 || len(cfg.Offering("https")) != 0 {
+		t.Fatalf("plain mode not stored: %+v", cfg.Transports.PublicWSS)
+	}
+}
+
 // A refused change undoes only its own edit of the secrets: a revocation another writer recorded meanwhile
 // is never undone (a revocation must stay revoked).
 func TestRefusedChangeNeverUndoesAConcurrentRevocation(t *testing.T) {

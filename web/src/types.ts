@@ -38,7 +38,7 @@ export interface Config {
   services: ServiceCfg[];
   transports: {
     private?: Tunnel & { virtual_ip?: string };
-    public_wss?: Tunnel & { hostname?: string; carrier_port?: number };
+    public_wss?: Tunnel & { hostname?: string; carrier_port?: number; inner?: 'tls' | 'http'; insecure_accepted?: boolean };
     direct?: DirectCfg;
   };
 }

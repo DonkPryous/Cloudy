@@ -91,13 +91,13 @@ func TestEnabledLegacyTailscaleIsNeverDroppedSilently(t *testing.T) {
 // the configuration, so no saved profile can keep pointing at the old name.
 func TestConfigureHostnameChangeRegeneratesCertificateAndExportFollows(t *testing.T) {
 	dir := setupDir(t)
-	c, out := newTestCLI(t, "2\nold.example.org\n\nyes\ny\n\n\n", testToken(t))
+	c, out := newTestCLI(t, "2\nold.example.org\n\n\nyes\ny\n\n\n", testToken(t))
 	if e := c.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out)
 	}
 	_, store := loadAll(t, dir)
 	oldCA := store.Values["https-ca"]
-	c2, out2 := newTestCLI(t, "2\ny\nnew.example.org\n\nyes\ny\n\n", testToken(t))
+	c2, out2 := newTestCLI(t, "2\ny\nnew.example.org\n\n\nyes\ny\n\n", testToken(t))
 	if e := c2.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out2)
 	}
