@@ -3,7 +3,7 @@
 These Python tools maintain the owner's existing Cloudflare setup on Windows. Start with a read-only check from the repository root:
 
 ```powershell
-python tools/cloudflare/inspect.py
+python tools/cloudflare/inventory.py
 ```
 
 The tools use the Windows Generic Credential `Cloudflare/PhoneDeployment` (username `api-token`). The credential is read in process. Connector tokens are stored with DPAPI and restricted NTFS permissions in `.local/cloudflare/`. See [credential setup](../../docs/CLOUDFLARE_TOKEN.md).
