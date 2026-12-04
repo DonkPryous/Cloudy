@@ -5,10 +5,12 @@ export const ERROR_TEXT: Record<string, string> = {
     'WireGuard cannot be enabled yet: its UDP port is bound on every network interface of the phone (Wi-Fi, mobile, LAN), not only on loopback. Enable it from the Services tab and confirm that exposure.',
   'transport-missing': 'A service is enabled but no transport is. Turn on a transport in the Transports tab, or switch the service off.',
   'service-unreachable':
-    'No enabled transport offers this service: public-wss carries only the HTTPS proxy and direct carries only the services chosen for it. Enable another transport or switch the service off.',
+    'No enabled transport offers this service: public-wss carries one proxy (HTTPS, or HTTP in its insecure plain mode) and direct carries only the services chosen for it. Enable another transport or switch the service off.',
   'cloudflare-tunnel-shared': 'The private and public-wss transports use the same tunnel. Each needs its own tunnel and connector token.',
   'cloudflare-policy-unverified': 'Confirm that you verified the Cloudflare access policy before the transport is enabled.',
   'cloudflare-target-incomplete': 'The Cloudflare transport needs a valid connector token. Paste the token of the tunnel again.',
+  'public-wss-insecure-unacknowledged': 'The plain HTTP proxy behind public WSS is not secure. Confirm that statement, or choose the TLS proxy.',
+  'public-wss-inner-invalid': 'The inner protection of public WSS must be the TLS proxy or the plain HTTP proxy.',
   'direct-exposure-unacknowledged': 'Direct publishes services outside Cloudflare. Confirm the exposure statement to enable it.',
   'direct-cleartext-unacknowledged': 'HTTP and SOCKS5 send their proxy credentials unencrypted on direct. Confirm that, or remove them from direct.',
   'direct-target-incomplete':

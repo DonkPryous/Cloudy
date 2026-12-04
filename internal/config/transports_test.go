@@ -157,6 +157,43 @@ func TestAtLeastOneTransportAndEveryEnabledServiceReachable(t *testing.T) {
 	}
 }
 
+// TestPublicWSSInnerMode: inner http switches the carried service from https to
+// http and needs the typed acknowledgement; an unknown inner is refused.
+func TestPublicWSSInnerMode(t *testing.T) {
+	c := serviceConfig("http")
+	c.Transports.PublicWSS = publicTransport()
+	if err := Validate(c); !errors.Is(err, ErrServiceUnreachable) {
+		t.Fatalf("tls mode carries https only: %v", err)
+	}
+	c.Transports.PublicWSS.Inner = PublicWSSInnerHTTP
+	if err := Validate(c); !errors.Is(err, ErrPublicWSSInsecure) || ErrorCode(err) != "public-wss-insecure-unacknowledged" {
+		t.Fatalf("plain mode without the acknowledgement: %v", err)
+	}
+	c.Transports.PublicWSS.InsecureAccepted = true
+	if err := Validate(c); err != nil {
+		t.Fatalf("acknowledged plain mode: %v", err)
+	}
+	if got := c.Offering("http"); !reflect.DeepEqual(got, []string{TransportPublicWSS}) || len(c.Offering("https")) != 0 {
+		t.Fatalf("plain mode offers http only: %v %v", got, c.Offering("https"))
+	}
+	if ep, err := c.Endpoint("", "http"); err != nil || ep != (Endpoint{TransportPublicWSS, "cloudy.example.org", PublicWSSPort}) {
+		t.Fatalf("plain endpoint: %+v %v", ep, err)
+	}
+	https := serviceConfig("https")
+	https.Transports.PublicWSS = c.Transports.PublicWSS
+	if err := Validate(https); !errors.Is(err, ErrServiceUnreachable) {
+		t.Fatalf("plain mode does not carry https: %v", err)
+	}
+	https.Transports.PublicWSS.Inner = "socks"
+	if err := Validate(https); err == nil || ErrorCode(err) != "configuration-invalid" {
+		t.Fatalf("unknown inner: %v", err)
+	}
+	raw, _ := json.Marshal(publicTransport())
+	if strings.Contains(string(raw), "inner") || strings.Contains(string(raw), "insecure") {
+		t.Fatalf("the default mode adds no fields: %s", raw)
+	}
+}
+
 func TestPrivateAndPublicNeedDifferentTunnels(t *testing.T) {
 	c := serviceConfig("https")
 	c.Transports.Private, c.Transports.PublicWSS = privateTransport(), publicTransport()

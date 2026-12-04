@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cell, directBody, directProblem, formsFrom, live, matrix, needs, needsAction, privateProblem, publicProblem, servicePortProblem } from '../model';
+import { cell, directBody, directProblem, formsFrom, live, matrix, needs, needsAction, privateProblem, publicBody, publicProblem, servicePortProblem } from '../model';
 import type { MatrixContext } from '../model';
 import type { CloudflareItem, Config } from '../types';
 import { config } from './fixtures';
@@ -35,6 +35,27 @@ test('public-wss carries HTTPS only', () => {
   assert.equal(cell(ctx(cfg), 'socks', 'public-wss').state, 'Not offered');
   assert.match(cell(ctx(cfg), 'socks', 'public-wss').why, /carries HTTPS only/);
   assert.match(cell(ctx(cfg), 'https', 'public-wss').why, /https:\/\/cloudy\.example\.com/);
+});
+
+test('public-wss in the plain inner mode carries only HTTP and every cell says it is not secure', () => {
+  const cfg = config();
+  cfg.transports.public_wss = { enabled: true, hostname: 'cloudy.example.com', policy_verified: true, inner: 'http', insecure_accepted: true };
+  assert.equal(cell(ctx(cfg), 'https', 'public-wss').state, 'Not offered');
+  assert.match(cell(ctx(cfg), 'https', 'public-wss').why, /plain HTTP proxy/);
+  assert.equal(cell(ctx(cfg), 'http', 'public-wss').state, 'Service off', 'a switched-off service is not labelled active');
+  cfg.services.find((s) => s.id === 'http')!.enabled = true;
+  const http = cell(ctx(cfg), 'http', 'public-wss');
+  assert.equal(http.state, 'Active (not secure)');
+  assert.equal(http.tone, 'warn');
+  assert.match(http.why, /wss:\/\/cloudy\.example\.com:443\/ws/);
+  assert.match(http.why, /Cloudflare terminates the outer TLS/);
+  assert.equal(cell(ctx(cfg, cloudflare(), false), 'http', 'public-wss').state, 'Ready (not secure)');
+  const f = formsFrom(cfg).publicWss;
+  assert.equal(f.inner, 'http');
+  assert.equal(f.insecure, true);
+  assert.deepEqual(publicBody({ ...f, token: 't' }), { token: 't', hostname: 'cloudy.example.com', carrier_port: 18081, policy_verified: true, inner: 'http', insecure_accepted: true });
+  assert.match(publicProblem({ ...f, token: 't', insecure: false }, false), /plain HTTP proxy statement/);
+  assert.equal('inner' in publicBody({ ...f, inner: 'tls' }), false, 'the TLS mode sends no inner field');
 });
 
 test('direct: http needs the cleartext acknowledgement, and each variant lists what the owner must do', () => {

@@ -82,9 +82,31 @@ func TestSetPrivateAndPublicWSS(t *testing.T) {
 		{Token: tok, Hostname: "a.example.com", CarrierPort: 80}:    "carrier-port-invalid",
 		{Token: tok, Hostname: "a.example.com", CarrierPort: -1}:    "carrier-port-invalid",
 		{Token: tok, Hostname: "a.example.com", CarrierPort: 70000}: "carrier-port-invalid",
+		{Token: tok, Hostname: "a.example.com", Inner: "socks"}:     "public-wss-inner-invalid",
 	} {
 		if e := SetPublicWSS(&cfg, store, in); code(e) != want {
 			t.Fatalf("%+v: %v", in, e)
+		}
+	}
+}
+
+// TestSetPublicWSSInner: tls stores no extra fields; http keeps the owner's
+// acknowledgement exactly as given (validation refuses it when missing).
+func TestSetPublicWSSInner(t *testing.T) {
+	cfg, store := fresh()
+	tok := connectorToken(t, testAccount, testTunnel)
+	for _, in := range []PublicWSSInput{{Inner: "tls", InsecureAccepted: true}, {Inner: "http"}, {Inner: "http", InsecureAccepted: true}} {
+		in.Token, in.Hostname, in.PolicyVerified = tok, "proxy.example.com", true
+		if e := SetPublicWSS(&cfg, store, in); e != nil {
+			t.Fatal(e)
+		}
+		w := cfg.Transports.PublicWSS
+		want := config.PublicWSS{Inner: "http", InsecureAccepted: in.InsecureAccepted}
+		if in.Inner == "tls" {
+			want = config.PublicWSS{}
+		}
+		if w.Inner != want.Inner || w.InsecureAccepted != want.InsecureAccepted || w.Service() != map[string]string{"": "https", "http": "http"}[want.Inner] {
+			t.Fatalf("%+v -> %+v", in, w)
 		}
 	}
 }

@@ -27,6 +27,13 @@ export const ACK = {
       'HTTPS, OpenVPN and WireGuard encrypt the credentials. Confirm only if you accept this for HTTP and SOCKS5.',
     ],
   },
+  plainWss: {
+    title: 'Use the plain HTTP proxy behind public WSS (NOT secure)',
+    body: [
+      'Cloudflare terminates the outer TLS and can see the proxy username and password, the CONNECT targets and any traffic that is not itself TLS. With ws:// on port 80 everything is plaintext on the Internet.',
+      'The public hostname is reachable by anyone, so use a long random password. The recommended TLS proxy with the private CA keeps all of this away from Cloudflare.',
+    ],
+  },
   wildcard: {
     title: 'WireGuard listens on every network',
     body: [

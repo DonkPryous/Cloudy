@@ -36,7 +36,7 @@ const httpsOnly = "y\n\n\nn\nn\nn\n"
 
 func TestConfigureSeveralCloudflareTransports(t *testing.T) {
 	dir := setupDir(t)
-	c, out := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\nyes\nn\ny\n\n\nn\nn\nn\nn\n", "")
+	c, out := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\n\nyes\nn\ny\n\n\nn\nn\nn\nn\n", "")
 	tokens(c, testToken(t), publicTestToken(t))
 	if e := c.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out)
@@ -58,7 +58,7 @@ func TestConfigureSeveralCloudflareTransports(t *testing.T) {
 	}
 	// The same token for both transports is two connectors on one tunnel: refused, nothing changes.
 	dir2 := setupDir(t)
-	c2, _ := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\nyes\nn\ny\n\n\nn\nn\nn\nn\n", testToken(t))
+	c2, _ := newTestCLI(t, "1,2\n\nyes\ncloudy.example.org\n48081\n\nyes\nn\ny\n\n\nn\nn\nn\nn\n", testToken(t))
 	if e := c2.configure(dir2, ""); e == nil || !strings.Contains(e.Error(), "same tunnel") || !strings.Contains(e.Error(), "nothing was changed") {
 		t.Fatalf("shared tunnel accepted: %v", e)
 	}
@@ -347,6 +347,18 @@ func TestClientExportPerTransport(t *testing.T) {
 		if !strings.Contains(string(raw), "remote "+host+" 11194\n") {
 			t.Fatalf("%s: %s", transport, raw)
 		}
+	}
+	native := filepath.Join(t.TempDir(), "warp.ovpn")
+	if err := c.clientExportFormat(dir, "me-ovpn-udp", native, "direct", "warp-native"); err == nil {
+		t.Fatal("native WARP format accepted a direct profile")
+	}
+	if err := c.clientExportFormat(dir, "me-ovpn-udp", native, "private", "warp-native"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(native)
+	if err != nil || !strings.Contains(string(raw), "redirect-gateway def1 local ipv6\n") ||
+		!strings.Contains(string(raw), "remote "+admin.DefaultVirtualIP+" 11194\n") {
+		t.Fatal("native OpenVPN profile does not preserve the private endpoint or routing flags")
 	}
 	// With the CLI default also in effect after dropping one transport.
 	cfg, _ := loadAll(t, dir)

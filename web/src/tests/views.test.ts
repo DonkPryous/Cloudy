@@ -221,6 +221,33 @@ test('direct: choosing HTTP asks for the cleartext yes first, and exposure needs
   assert.equal(body.variant, 'lan');
 });
 
+test('public-wss: choosing the plain HTTP proxy asks for the typed yes before anything changes', async () => {
+  const { calls } = install({ 'PUT /transports/public-wss': { body: { completed: true } } });
+  await signedIn();
+  openTransport('public-wss');
+  const f = state.forms.publicWss;
+  f.token = 'connector-token-fixture';
+  f.hostname = 'cloudy.example.com';
+  f.policy = true;
+  const choose = () => (byId(transportsTab(), 'public-inner')?.props.onchange as (e: unknown) => void)({ target: { value: 'http' } });
+  choose();
+  assert.equal(f.inner, 'tls', 'not switched before the confirmation');
+  assert.match(textOf(dialogView()), /NOT secure/);
+  assert.match(textOf(dialogView()), /username and password, the CONNECT targets/);
+  closeDialog();
+  assert.equal(f.inner, 'tls');
+  choose();
+  type(dialogView(), 'dialog-typed', 'yes');
+  confirmDialog();
+  assert.equal(f.inner, 'http');
+  assert.equal(f.insecure, true);
+  assert.ok(byId(transportsTab(), 'public-insecure'), 'the confirmed statement stays visible and can be withdrawn');
+  await saveTransport('public-wss');
+  const put = mutations(calls).at(-1);
+  assert.equal(put?.path, '/transports/public-wss');
+  assert.deepEqual(put?.body, { token: 'connector-token-fixture', hostname: 'cloudy.example.com', carrier_port: 18081, policy_verified: true, inner: 'http', insecure_accepted: true });
+});
+
 test('the transports tab shows the service x transport matrix with the reason a path is off', async () => {
   install();
   await signedIn();
@@ -299,6 +326,29 @@ test('export with several transports needs a choice; a wrong password stays in t
   assert.equal(state.phase, 'ready', 'a wrong password is not a lost session');
   assert.match(textOf(dialogView()), /password is wrong/);
   assert.equal((state.dialog as { password: string }).password, '', 'the password is not kept');
+});
+
+test('native WARP export is offered only for private VPN profiles', async () => {
+  const profile = '# Cloudy private WARP profile\n';
+  const { calls, saved } = install({
+    'GET /clients': { body: { clients: [{ id: 'laptop-client', service: 'wireguard', transports: ['private', 'direct'] }] } },
+    'POST /clients/laptop-client/export': { body: { extension: '.conf', profile } },
+  });
+  await signedIn();
+  askClient('export', state.clients[0]!);
+  const choose = (id: string, value: string) =>
+    (byId(dialogView(), id)?.props.onchange as (e: unknown) => void)({ target: { value } });
+  choose('dialog-transport', 'private');
+  choose('dialog-format', 'warp-native');
+  choose('dialog-transport', 'direct');
+  assert.equal(byId(dialogView(), 'dialog-format'), undefined);
+  choose('dialog-transport', 'private');
+  choose('dialog-format', 'warp-native');
+  type(dialogView(), 'client-password', 'fresh-owner-fixture');
+  await runClient();
+  assert.equal(mutations(calls).at(-1)?.path, '/clients/laptop-client/export?transport=private&format=warp-native');
+  assert.equal(saved[0]?.name, 'c-laptop-client.conf');
+  assert.equal(saved[0]?.text, profile);
 });
 
 test('revoking a client posts the password-verified endpoint and reloads', async () => {

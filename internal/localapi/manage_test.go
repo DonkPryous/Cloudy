@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,9 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 		t.Fatal("PKI regenerated for a second client")
 	}
 	o.applied("PUT", "/api/v1/services/openvpn-udp", `{"enabled":true}`)
+	o.applied("POST", "/api/v1/clients", `{"name":"v3","service":"openvpn-tcp"}`)
+	o.applied("PUT", "/api/v1/services/openvpn-tcp", `{"enabled":true}`)
+	_, store = o.stored()
 	for _, body := range o.bodies {
 		for _, secret := range []string{store.Values["client-w1-private-key"], store.Values["client-v1-private-key"], store.Values["ovpn-client-ca-key"], store.Values["wireguard-server-key"]} {
 			if strings.Contains(body, secret) {
@@ -372,6 +376,52 @@ func TestClientsOfEveryServiceKind(t *testing.T) {
 	w := request(s, "POST", "/api/v1/clients/w1/export", `{"password":"`+goodPassword+`"}`, headers)
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"service":"wireguard"`)) {
 		t.Fatalf("export %d %s", w.Code, w.Body.String())
+	}
+	for _, tt := range []struct{ id, ext, directive string }{
+		{"w1", ".conf", "AllowedIPs = 0.0.0.0/1, 192.0.0.0/2"},
+		{"v1", ".ovpn", "redirect-gateway def1 local ipv6"},
+		{"v3", ".ovpn", "proto tcp-client"},
+	} {
+		url := "/api/v1/clients/" + tt.id + "/export?transport=private&format=warp-native"
+		o.refused("POST", url, `{"password":"incorrect"}`, 401, "fresh-owner-authentication-required")
+		h := mutationHeaders(o.cookie, o.csrf, "warp-native-export-"+tt.id)
+		response := request(s, "POST", url, `{"password":"`+goodPassword+`"}`, h)
+		var exported map[string]string
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &exported) != nil ||
+			exported["extension"] != tt.ext || !strings.Contains(exported["profile"], tt.directive) ||
+			!strings.Contains(exported["profile"], store.Values["client-"+tt.id+"-private-key"]) {
+			t.Fatalf("native export for %s failed: HTTP %d", tt.id, response.Code)
+		}
+		if tt.ext == ".ovpn" && (!strings.Contains(exported["profile"], "\nscript-security 1\n") || strings.Contains(exported["profile"], "\nscript-security 0\n")) {
+			t.Fatalf("native OpenVPN export for %s must permit built-in network tools", tt.id)
+		}
+		if tt.ext == ".ovpn" && (!strings.Contains(exported["profile"], "\npull-filter ignore \"tun-mtu\"\n") || !strings.Contains(exported["profile"], "\ntun-mtu 1280\n")) {
+			t.Fatalf("native OpenVPN export for %s must preserve the minimum IPv6 interface MTU", tt.id)
+		}
+		if tt.ext == ".conf" {
+			if !strings.Contains(exported["profile"], "\nMTU = 1280\n") {
+				t.Fatal("native WireGuard export must meet the minimum IPv6 interface MTU")
+			}
+			_, rest, _ := strings.Cut(exported["profile"], "\nAllowedIPs = ")
+			line, _, _ := strings.Cut(rest, "\n")
+			allowed := strings.Split(line, ", ")
+			if len(allowed) != 34 || allowed[32] != "::/1" || allowed[33] != "8000::/1" {
+				t.Fatal("native WireGuard export must preserve exactly one IPv4 exception and both IPv6 routes")
+			}
+			endpoint := netip.MustParseAddr("172.30.255.254")
+			for i, value := range allowed[:32] {
+				prefix, err := netip.ParsePrefix(value)
+				if err != nil || !prefix.Addr().Is4() || prefix.Bits() != i+1 || prefix.Contains(endpoint) ||
+					!netip.PrefixFrom(prefix.Addr(), i).Masked().Contains(endpoint) {
+					t.Fatal("native WireGuard profile does not exclude only the endpoint")
+				}
+			}
+		}
+		for _, ref := range []string{"cf-private-token", "wireguard-server-key", "ovpn-client-ca-key", "client-v2-private-key"} {
+			if secret := store.Values[ref]; secret != "" && strings.Contains(exported["profile"], secret) {
+				t.Fatalf("native export for %s included unrelated material", tt.id)
+			}
+		}
 	}
 }
 
@@ -426,6 +476,22 @@ func TestTransportEditReissuesTheHTTPSCertificate(t *testing.T) {
 	}
 	if v = o.applied("DELETE", "/api/v1/transports/public-wss", ``); v["https_certificate_generated"] != false {
 		t.Fatalf("turning a transport off re-issued the certificate: %v", v)
+	}
+}
+
+// The plain inner mode of public-wss is refused without the typed acknowledgement and stored with it.
+func TestPublicWSSPlainModeNeedsTheAcknowledgement(t *testing.T) {
+	s := managedServer(t)
+	o := newOwner(t, s)
+	public := `{"token":"` + connectorToken(t, testAccount, testTunnel1) + `","hostname":"cloudy.example.com","policy_verified":true,"inner":"http"`
+	o.refused("PUT", "/api/v1/transports/public-wss", public+`}`, 422, "public-wss-insecure-unacknowledged")
+	o.refused("PUT", "/api/v1/transports/public-wss", strings.Replace(public, `"http"`, `"socks"`, 1)+`,"insecure_accepted":true}`, 422, "public-wss-inner-invalid")
+	if cfg, _ := o.stored(); cfg.Transports.PublicWSS.Enabled {
+		t.Fatal("a refused request enabled the transport")
+	}
+	o.applied("PUT", "/api/v1/transports/public-wss", public+`,"insecure_accepted":true}`)
+	if cfg, _ := o.stored(); cfg.Transports.PublicWSS.Inner != "http" || !cfg.Transports.PublicWSS.InsecureAccepted || len(cfg.Offering("http")) != 1 || len(cfg.Offering("https")) != 0 {
+		t.Fatalf("plain mode not stored: %+v", cfg.Transports.PublicWSS)
 	}
 }
 

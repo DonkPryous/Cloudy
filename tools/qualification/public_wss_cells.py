@@ -1,4 +1,4 @@
-"""Exercise public WebSocket HTTPS through an authorized Cloudy profile."""
+"""Exercise public WebSocket proxies (TLS or the insecure plain HTTP inner mode) through an authorized Cloudy profile."""
 
 import argparse
 import json
@@ -28,13 +28,17 @@ def main():
     if not all(0 < size <= 32 * 1024**2 for size in (args.download_bytes, args.upload_bytes)):
         parser.error("Transfer sizes must be positive and at most 32 MiB.")
     value = wss.profile(args.profile_file.resolve())
+    plain = value.get("service") == "http"
     with wss.protected_temp() as directory:
-        for label in ("good", "bad"):
-            path, config, ca = wss.carrier_config(
-                directory, label, value, args.client_tool.resolve(), wrong_password=label == "bad",
-            )
-            path.write_text(json.dumps(wss.retarget(config, ca, bad=label == "bad")), encoding="utf-8")
-        with wss.container(directory, args.gost_binary.resolve(strict=True), args.image) as container:
+        if plain:
+            wss.plain_script(directory, value)
+        else:
+            for label in ("good", "bad"):
+                path, config, ca = wss.carrier_config(
+                    directory, label, value, args.client_tool.resolve(), wrong_password=label == "bad",
+                )
+                path.write_text(json.dumps(wss.retarget(config, ca, bad=label == "bad")), encoding="utf-8")
+        with wss.container(directory, args.gost_binary.resolve(strict=True), args.image, plain) as container:
             down = wss.request(container, f"https://speed.cloudflare.com/__down?bytes={args.download_bytes}", timeout=120)
             up = wss.request(container, "https://speed.cloudflare.com/__up", payload=os.urandom(args.upload_bytes), timeout=120)
             trace = "https://one.one.one.one/cdn-cgi/trace"
@@ -52,14 +56,17 @@ def main():
                 closed = result["connect"] == 200 and result["http"] == 0 and result["exit"] in (52, 55, 56)
                 negative[label] = {**result, "blocked": result["connect"] >= 400 or closed}
             wrong = wss.request(container, trace, bad=True, timeout=20)
-            negative["wrong_credentials"] = {**wrong, "blocked": wrong["connect"] >= 400}
+            # In plain mode the local GOST answers CONNECT itself; a refused remote login
+            # shows as a failed CONNECT or a closed tunnel with no HTTP response.
+            refused = plain and wrong["connect"] != 200 and wrong["http"] == 0 and wrong["exit"] != 0
+            negative["wrong_credentials"] = {**wrong, "blocked": wrong["connect"] >= 400 or refused}
             final = wss.request(container, trace)
     passed = (all(cell["http"] == cell["connect"] == 200 and cell["exit"] == cell["tls_verify"] == 0
                   for cell in (down, up, dns, final))
               and down["down"] == args.download_bytes and up["up"] == args.upload_bytes
               and all(cell["blocked"] for cell in negative.values()))
     proof = {
-        "status": "PASSED" if passed else "BLOCKED", "kind": "public-wss-https",
+        "status": "PASSED" if passed else "BLOCKED", "kind": "public-wss-plain-http-INSECURE" if plain else "public-wss-https",
         "host": args.host_kind, "recorded_utc": datetime.now(timezone.utc).isoformat(),
         "cells": {"download": down, "upload": up, "dns_remote_name": dns, "negatives": negative,
                   "positive_recheck": final},

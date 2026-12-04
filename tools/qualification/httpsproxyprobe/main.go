@@ -5,15 +5,23 @@
 //
 // The proxy URL, username, password and CA path come from a JSON file (never
 // argv or environment). Output is one line: "http_code down up seconds exit".
+//
+// Every request, including one for an http:// URL, goes through a CONNECT tunnel
+// (like curl --proxytunnel), so a refused destination shows as a failed CONNECT
+// (code 0, exit 1) rather than as a forward-proxy error page.
 package main
 
 import (
+	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,8 +79,12 @@ func run(cfgPath, target, method, upload string, timeout time.Duration) (int, in
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return 0, 0, 0, fmt.Errorf("no CA certificate in the CA file")
 	}
+	proxyTLS := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: pu.Hostname()}
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password))
 	tr := &http.Transport{
-		Proxy:               http.ProxyURL(pu),
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return tunnel(ctx, pu.Host, proxyTLS, auth, addr)
+		},
 		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:   false,
 		DisableKeepAlives:   true,
@@ -108,4 +120,31 @@ func run(cfgPath, target, method, upload string, timeout time.Duration) (int, in
 		up = 0
 	}
 	return resp.StatusCode, n, up, err
+}
+
+// tunnel opens a TLS connection to the proxy and a CONNECT tunnel to addr.
+func tunnel(ctx context.Context, proxy string, cfg *tls.Config, auth, addr string) (net.Conn, error) {
+	d := tls.Dialer{Config: cfg}
+	conn, err := d.DialContext(ctx, "tcp", proxy)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", addr, addr, auth)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("proxy CONNECT refused: %s", resp.Status)
+	}
+	if err == nil && br.Buffered() > 0 {
+		err = fmt.Errorf("proxy sent data before the tunnel opened")
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
 }

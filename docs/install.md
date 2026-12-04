@@ -28,12 +28,14 @@ cloudy-podroid status
 
 **Stop native Termux before running the Podroid installer if they share a Cloudflare tunnel.** The installer starts the container. Stop the container before starting Termux again.
 
+On UML with the CPU affinity controller available, Cloudy runs on up to two of the guest's available CPUs. This lets the connector keep reading packets under load and reduces stalled VPN transfers.
+
 The standalone browser panel is off by default. To use it, run `cloudy-podroid panel enable` and follow its instructions. The Podroid app's port forward exposes the HTTPS login page on your LAN. Verify the certificate fingerprint before signing in. If you use the optional Termux bridge, `cloudy podroid pair` prints the command to run in the guest. Then run `cloudy mode podroid` and `cloudy start` in Termux.
 
 ## Choose a connection path
 
 - **Private Cloudflare.** Use an existing tunnel and connector token. Each client needs Cloudflare One/WARP and access to the private route.
-- **Public Cloudflare.** Use a separate tunnel for a public hostname. In Cloudflare, check the origin service for that hostname and enter its port in Cloudy. If you use Cloudy 0.4.0 with an origin port other than `18081`, choose full setup to enter it. Clients use the HTTPS proxy through a WebSocket helper.
+- **Public Cloudflare.** Use a separate tunnel for a public hostname. In Cloudflare, check the origin service for that hostname and enter its port in Cloudy. If you use Cloudy 0.4.0 with an origin port other than `18081`, choose full setup to enter it. Clients use the HTTPS proxy through a WebSocket helper. Full setup also asks for the inner protection: **1 TLS with private CA** (recommended, the quick setup's choice) or **2 plain HTTP proxy**, which works with one GOST command but is **not secure** and needs a typed `yes`. [Plain mode details](client-profiles.md#plain-http-proxy-over-public-wss-not-secure)
 - **Direct.** LAN mode needs a specific phone address and runs in Termux. For access from outside your LAN, use your router's port forwards or your own VPS relay. `cloudy direct snippet` prints the necessary settings. A real VPS relay remains unverified. [Exposure details](SECURITY.md#direct-transport-exposure)
 
 Enter Cloudflare tokens through the hidden prompt or a private file. Manage tunnel resources and WARP enrollment in Cloudflare. See [client profiles](client-profiles.md) for export and connection instructions.
@@ -57,11 +59,13 @@ To roll back Termux, stop Cloudy, run `cloudy rollback` and start it again. Roll
 | Connection path | Native Termux | Podroid UML |
 | --- | --- | --- |
 | Private HTTP, HTTPS and SOCKS | Verified | Verified |
-| Private OpenVPN TCP | Verified | Verified |
-| Private OpenVPN UDP and WireGuard | Verified | Connections established in testing; bulk downloads stalled. |
+| Private WireGuard and OpenVPN TCP/UDP | Verified | Verified with the Cloudy 0.6.0 launcher |
 | HTTPS over public WebSocket | Verified | Verified on Cloudy 0.4.0. |
+| Plain HTTP over public WebSocket (not secure) | Verified | Not tested |
 | Direct LAN | Verified | Native Termux only. |
 
 The Podroid WebSocket check covered TLS certificate validation, DNS, a 5 MiB download, a 3 MiB upload, invalid credentials and attempts to reach the management listeners.
+
+The private VPN tests covered the same transfer sizes, plus phone egress, IPv6 confinement, and route and DNS restoration after disconnect. The Windows clients used WARP directly. The Linux clients ran in Docker through a relay on the Windows WARP host. On Cloudy 0.6.0, native Termux also passed the WireGuard and OpenVPN TCP and UDP profiles exported with `--format warp-native` through the managed Windows client, with the same transfer sizes, VPN adapter byte counts, refused management listeners and route and DNS restoration.
 
 The VPS relay and browser-based Cloudflare login remain outside the verified paths. A fully unrooted device and lifecycle and soak testing are still pending.

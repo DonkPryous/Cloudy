@@ -2,7 +2,7 @@
 
 import ctypes as ct
 from ctypes import wintypes as win
-from ipaddress import IPv4Address
+from ipaddress import ip_address, IPv4Address, IPv6Address
 import re
 from uuid import UUID
 
@@ -14,12 +14,12 @@ class Address(ct.Structure):
     _fields_ = [("pointer", ct.c_void_p), ("length", ct.c_int)]
 
 
-class Unicast(ct.Structure):
+class AddressNode(ct.Structure):
     pass
 
 
-Unicast._fields_ = [
-    ("alignment", ct.c_uint64), ("next", ct.POINTER(Unicast)), ("address", Address),
+AddressNode._fields_ = [
+    ("alignment", ct.c_uint64), ("next", ct.POINTER(AddressNode)), ("address", Address),
 ]
 
 
@@ -29,15 +29,15 @@ class Adapter(ct.Structure):
 
 Adapter._fields_ = [
     ("index_or_alignment", ct.c_uint64), ("next", ct.POINTER(Adapter)),
-    ("adapter_name", ct.c_char_p), ("unicast", ct.POINTER(Unicast)),
-    ("anycast", ct.c_void_p), ("multicast", ct.c_void_p), ("dns_server", ct.c_void_p),
+    ("adapter_name", ct.c_char_p), ("unicast", ct.POINTER(AddressNode)),
+    ("anycast", ct.c_void_p), ("multicast", ct.c_void_p), ("dns_server", ct.POINTER(AddressNode)),
     ("dns_suffix", win.LPWSTR), ("description", win.LPWSTR), ("friendly_name", win.LPWSTR),
     ("physical_address", ct.c_ubyte * 8), ("physical_address_length", win.ULONG),
     ("flags", win.ULONG), ("mtu", win.ULONG), ("interface_type", win.ULONG), ("oper_status", ct.c_int),
 ]
 
 
-def adapters():
+def adapters(*, include_ipv6=False):
     require_windows()
     library = ct.WinDLL("iphlpapi")
     call = library.GetAdaptersAddresses
@@ -48,40 +48,66 @@ def adapters():
         if size.value > 4 * 1024 * 1024:
             raise ValueError("Windows adapter enumeration exceeded its limit.")
         buffer = ct.create_string_buffer(size.value)
-        result = call(2, 0, None, buffer, ct.byref(size))
+        result = call(0 if include_ipv6 else 2, 0, None, buffer, ct.byref(size))
         if not result:
             break
         if result != 111:
-            raise ValueError("Could not enumerate Windows IPv4 adapters.")
+            raise ValueError("Could not enumerate Windows network adapters.")
     else:
         raise ValueError("Windows adapter list kept changing.")
     cursor = ct.cast(buffer, ct.POINTER(Adapter))
     while cursor:
         adapter = cursor.contents
-        addresses = []
-        unicast = adapter.unicast
-        while unicast:
-            item = unicast.contents
-            if item.address.length >= 8 and item.address.pointer:
-                raw = ct.string_at(item.address.pointer, 8)
-                if int.from_bytes(raw[:2], "little") == 2:
-                    addresses.append(str(IPv4Address(raw[4:8])))
-            unicast = item.next
         yield {
             "index": adapter.index_or_alignment >> 32, "name": adapter.friendly_name or "",
-            "description": adapter.description or "", "addresses": addresses, "up": adapter.oper_status == 1,
+            "description": adapter.description or "", "addresses": list(addresses(adapter.unicast)),
+            "up": adapter.oper_status == 1, "dns": tuple(addresses(adapter.dns_server)),
+            "dns_suffix": adapter.dns_suffix or "",
         }
         cursor = adapter.next
+
+
+def addresses(node):
+    while node:
+        address = node.contents.address
+        if address.pointer and address.length >= 8:
+            raw = ct.string_at(address.pointer, min(address.length, 28))
+            family = int.from_bytes(raw[:2], "little")
+            if family == 2:
+                yield str(IPv4Address(raw[4:8]))
+            elif family == 23 and len(raw) >= 24:
+                yield str(IPv6Address(raw[8:24]))
+        node = node.contents.next
+
+
+def effective_dns(interfaces):
+    # A disconnected TAP adapter can keep its previous DHCP DNS lease.
+    return tuple(sorted((item["index"], item["dns"], item["dns_suffix"])
+                        for item in interfaces if item["up"] and (item["dns"] or item["dns_suffix"])))
 
 
 def best_interface(address):
     require_windows()
     library = ct.WinDLL("iphlpapi")
+    parsed = ip_address(address)
+    if parsed.version == 6:
+        call = library.GetBestInterfaceEx
+        call.argtypes = (ct.c_void_p, ct.POINTER(win.DWORD))
+        call.restype = win.DWORD
+        sockaddr = ct.create_string_buffer(28)
+        ct.memmove(sockaddr, b"\x17\x00" + b"\x00" * 6 + parsed.packed, 24)
+        result = win.DWORD()
+        status = call(sockaddr, ct.byref(result))
+        if status in (1168, 1231, 1232):
+            return None
+        if status:
+            raise ValueError("Could not verify the selected IPv6 route.")
+        return result.value
     call = library.GetBestInterface
     call.argtypes = (win.DWORD, ct.POINTER(win.DWORD))
     call.restype = win.DWORD
     result = win.DWORD()
-    destination = int.from_bytes(IPv4Address(address).packed, "little")
+    destination = int.from_bytes(parsed.packed, "little")
     if call(destination, ct.byref(result)):
         raise ValueError("The selected endpoint has no IPv4 route.")
     return result.value

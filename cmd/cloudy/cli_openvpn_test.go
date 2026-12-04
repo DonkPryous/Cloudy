@@ -148,7 +148,7 @@ func TestConfigureOpenVPNDeclinedGeneratesNothing(t *testing.T) {
 
 func TestConfigurePublicWSSNeverOffersOpenVPN(t *testing.T) {
 	dir := setupDir(t)
-	c, out := newTestCLI(t, "2\ncloudy.example.org\n\nyes\nn\n", testToken(t))
+	c, out := newTestCLI(t, "2\ncloudy.example.org\n\n\nyes\nn\n", testToken(t))
 	if e := c.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out)
 	}

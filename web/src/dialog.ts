@@ -1,7 +1,7 @@
 import { h } from './dom';
 import type { VNode } from './dom';
 import { serviceInfo, TRANSPORTS } from './model';
-import { closeDialog, confirmDialog, rerender, runClient, state, typedYes } from './state';
+import { closeDialog, confirmDialog, offersWarpProfile, rerender, runClient, state, typedYes } from './state';
 import { alertBox, button, muted, row, selectField, stack, textField } from './ui';
 
 /** The content of the modal <dialog>, or null when none is open. */
@@ -61,8 +61,12 @@ export function dialogView(): VNode | null {
           'Transport the profile should use',
           d.transport,
           [['', 'Choose…'], ...d.client.transports.map((t): [string, string] => [t, TRANSPORTS.find((x) => x.id === t)?.label ?? t])],
-          (v) => (d.transport = v),
+          (v) => { d.transport = v; d.format = ''; rerender(); },
         )
+      : null,
+    exporting && offersWarpProfile(d.client, d.transport)
+      ? selectField('dialog-format', 'Profile format', d.format,
+          [['', 'Cloudy JSON'], ['warp-native', 'Import into VPN client (WARP)']], (v) => { d.format = v; })
       : null,
     textField('client-password', 'Owner password (asked again for every export or revocation)', d.password, (v) => (d.password = v), { type: 'password', autocomplete: 'current-password', autofocus: true }),
     d.error ? alertBox('bad', d.error) : null,

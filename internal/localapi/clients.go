@@ -54,7 +54,8 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request, sessionID
 		s.fail(w, 500, "stored-config-invalid")
 		return
 	}
-	sum := sha256.Sum256([]byte(r.URL.Path))
+	query := r.URL.Query()
+	sum := sha256.Sum256([]byte(r.URL.Path + "?" + query.Encode()))
 	hash := hex.EncodeToString(sum[:])
 	if prior, ok := s.replayOf(sessionID, key); ok {
 		if prior.Hash != hash {
@@ -69,7 +70,7 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request, sessionID
 		return
 	}
 	if parts[1] == "export" {
-		profile, e := clients.ExportVia(cfg, store, parts[0], r.URL.Query().Get("transport"))
+		profile, e := clients.ExportVia(cfg, store, parts[0], query.Get("transport"))
 		if errors.Is(e, config.ErrTransportChoice) {
 			s.fail(w, 409, config.ErrTransportChoice.Error()) // several transports offer it: choose with ?transport=
 			return
@@ -82,8 +83,26 @@ func (s *Server) clientRequest(w http.ResponseWriter, r *http.Request, sessionID
 			s.fail(w, 404, "client-profile-unavailable")
 			return
 		}
+		var result any = profile
+		if format := query.Get("format"); format != "" {
+			if format != clients.WarpNativeFormat {
+				s.fail(w, 400, "invalid-request")
+				return
+			}
+			ep, e := cfg.Endpoint(query.Get("transport"), profile.Service)
+			if e != nil {
+				s.fail(w, 422, "transport-unavailable")
+				return
+			}
+			ext, text, e := clients.WarpNativeProfile(profile, ep)
+			if e != nil {
+				s.fail(w, 422, "client-profile-unavailable")
+				return
+			}
+			result = map[string]string{"extension": ext, "profile": text}
+		}
 		s.remember(sessionID, key, replay{Hash: hash, Status: 200, ID: secrets.Random()})
-		s.json(w, 200, profile)
+		s.json(w, 200, result)
 		return
 	}
 	if status, code := s.revokeClient(r.Context(), store, cfg, rev, parts[0]); status != 0 {
