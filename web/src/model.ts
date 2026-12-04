@@ -14,8 +14,8 @@ export interface ServiceInfo {
   cleartext?: boolean;
 }
 export const SERVICES: ServiceInfo[] = [
-  { id: 'http', label: 'HTTP proxy', about: 'A plain HTTP proxy. Its username and password travel unencrypted.', port: 18080, network: 'tcp', cleartext: true },
-  { id: 'https', label: 'HTTPS proxy', about: 'A proxy reached over TLS. The only service the public WSS path can carry.', port: 18443, network: 'tcp' },
+  { id: 'http', label: 'HTTP proxy', about: 'A plain HTTP proxy. Its username and password travel unencrypted. Public WSS carries it only in its insecure plain mode.', port: 18080, network: 'tcp', cleartext: true },
+  { id: 'https', label: 'HTTPS proxy', about: 'A proxy reached over TLS. The service the public WSS path carries by default.', port: 18443, network: 'tcp' },
   { id: 'socks', label: 'SOCKS5 proxy', about: 'A SOCKS5 proxy over TCP. Its username and password travel unencrypted.', port: 11080, network: 'tcp', cleartext: true },
   { id: 'wireguard', label: 'WireGuard VPN', about: 'A WireGuard VPN over UDP. Its port is bound on every phone network, which you confirm when you switch it on.', port: 51821, network: 'udp' },
   { id: 'openvpn-udp', label: 'OpenVPN over UDP', about: 'An OpenVPN server over UDP with certificates and a per-client password.', port: 11194, network: 'udp' },
@@ -40,6 +40,9 @@ export const serviceOf = (cfg: Config, id: string): ServiceCfg | undefined => cf
 export const directExposes = (d: DirectCfg | undefined): string[] => (d?.services && d.services.length > 0 ? d.services : DIRECT_DEFAULT_SERVICES);
 export const directPort = (d: DirectCfg | undefined, svc: ServiceCfg): number => d?.public_ports?.[svc.id] || svc.port;
 export const carrierPort = (cfg: Config): number => cfg.transports.public_wss?.carrier_port || DEFAULT_CARRIER_PORT;
+/** The one service public-wss carries: https, or http in the insecure inner http mode. */
+export const publicService = (cfg: Config): string => (cfg.transports.public_wss?.inner === 'http' ? 'http' : 'https');
+export const PLAIN_WSS_WHY = 'Not secure: Cloudflare terminates the outer TLS and can read the proxy credentials, the CONNECT targets and any traffic that is not itself TLS.';
 
 export type Tone = 'good' | 'info' | 'warn' | 'bad' | 'mute';
 export interface Cell {
@@ -80,9 +83,14 @@ export function cell(ctx: MatrixContext, id: string, transport: TransportId): Ce
   switch (transport) {
     case 'private':
       return t.private?.enabled ? reachable(`through WARP at ${t.private.virtual_ip}:${port}`) : off(whyOff(ctx, 'private'));
-    case 'public-wss':
-      if (id !== 'https') return { transport, tone: 'mute', state: 'Not offered', why: 'public-wss carries HTTPS only.' };
-      return t.public_wss?.enabled ? reachable(`at https://${t.public_wss.hostname} (port 443)`) : off(whyOff(ctx, 'public-wss'));
+    case 'public-wss': {
+      const carried = publicService(ctx.config);
+      if (id !== carried) return { transport, tone: 'mute', state: 'Not offered', why: carried === 'http' ? 'public-wss carries only the plain HTTP proxy (insecure inner mode).' : 'public-wss carries HTTPS only.' };
+      if (!t.public_wss?.enabled) return off(whyOff(ctx, 'public-wss'));
+      if (carried === 'https') return reachable(`at https://${t.public_wss.hostname} (port 443)`);
+      const c = reachable(`at wss://${t.public_wss.hostname}:443/ws as a plain HTTP proxy`);
+      return svc?.enabled ? { ...c, tone: 'warn', state: `${c.state} (not secure)`, why: `${c.why} ${PLAIN_WSS_WHY}` } : c;
+    }
     default: {
       const d = t.direct;
       if (!d?.enabled) return off(whyOff(ctx, 'direct'));
@@ -143,6 +151,8 @@ export interface PublicForm {
   hostname: string;
   carrierPort: string;
   policy: boolean;
+  inner: 'tls' | 'http';
+  insecure: boolean;
 }
 export interface DirectForm {
   variant: 'lan' | 'vps-relay';
@@ -172,7 +182,11 @@ export function formsFrom(cfg: Config | null): Forms {
   for (const [id, port] of Object.entries(d?.public_ports ?? {})) ports[id] = String(port);
   return {
     private: { token: '', virtualIp: t.private?.virtual_ip || DEFAULT_VIRTUAL_IP, policy: !!t.private?.policy_verified },
-    publicWss: { token: '', hostname: t.public_wss?.hostname ?? '', carrierPort: String(t.public_wss?.carrier_port || DEFAULT_CARRIER_PORT), policy: !!t.public_wss?.policy_verified },
+    publicWss: { token: '', hostname: t.public_wss?.hostname ?? '', carrierPort: String(t.public_wss?.carrier_port || DEFAULT_CARRIER_PORT),
+      policy: !!t.public_wss?.policy_verified,
+      inner: t.public_wss?.inner === 'http' ? 'http' : 'tls',
+      insecure: !!t.public_wss?.insecure_accepted,
+    },
     direct: {
       variant: d?.variant ?? 'lan',
       listen: d?.listen ?? '',
@@ -209,6 +223,7 @@ export function publicProblem(f: PublicForm, tokenStored: boolean): string {
   if (!f.token.trim() && !tokenStored) return 'Paste the tunnel connector token.';
   if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/i.test(f.hostname.trim())) return 'Enter the public hostname, for example cloudy.example.com.';
   if (!isPort(f.carrierPort)) return 'The origin port must be a number from 1024 to 65535.';
+  if (f.inner === 'http' && !f.insecure) return 'Confirm the plain HTTP proxy statement, or choose the TLS proxy.';
   return f.policy ? '' : 'Confirm that you verified the Cloudflare access policy.';
 }
 export function directProblem(f: DirectForm): string {
@@ -230,7 +245,13 @@ export function directProblem(f: DirectForm): string {
 }
 
 export const privateBody = (f: PrivateForm) => ({ token: f.token.trim(), virtual_ip: f.virtualIp.trim(), policy_verified: f.policy });
-export const publicBody = (f: PublicForm) => ({ token: f.token.trim(), hostname: f.hostname.trim().toLowerCase(), carrier_port: Number(f.carrierPort), policy_verified: f.policy });
+export const publicBody = (f: PublicForm) => ({
+  token: f.token.trim(),
+  hostname: f.hostname.trim().toLowerCase(),
+  carrier_port: Number(f.carrierPort),
+  policy_verified: f.policy,
+  ...(f.inner === 'http' ? { inner: 'http', insecure_accepted: f.insecure } : {}),
+});
 export function directBody(f: DirectForm): Record<string, unknown> {
   const services = SERVICES.map((s) => s.id).filter((id) => f.services.includes(id));
   const public_ports: Record<string, number> = {};

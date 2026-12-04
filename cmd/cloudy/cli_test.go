@@ -161,7 +161,7 @@ func TestConfigurePolicyRefusedChangesNothing(t *testing.T) {
 func TestConfigurePublicWSSOnlyHTTPS(t *testing.T) {
 	dir := setupDir(t)
 	// pre-enable nothing; public wss asks hostname, policy, then https only
-	c, out := newTestCLI(t, "2\nCloudy.Example.Org\n48081\nyes\ny\n\n\n", testToken(t))
+	c, out := newTestCLI(t, "2\nCloudy.Example.Org\n48081\n\nyes\ny\n\n\n", testToken(t))
 	if e := c.configure(dir, ""); e != nil {
 		t.Fatalf("%v\n%s", e, out)
 	}
@@ -180,8 +180,47 @@ func TestConfigurePublicWSSOnlyHTTPS(t *testing.T) {
 	if exported, e := exportJSON(t, c, dir, "me-https", ""); e != nil || exported["endpoint"] != "cloudy.example.org" || exported["port"] != float64(443) || exported["transport"] != "gost-wss-mandatory-inner-https" {
 		t.Fatalf("exported public profile %v %v", exported, e)
 	}
-	if strings.Contains(out.String(), "HTTP proxy") {
+	if strings.Contains(out.String(), "Enable HTTP proxy") {
 		t.Fatal("public mode offered non-https services")
+	}
+}
+
+func TestConfigurePublicWSSPlainHTTPNeedsTypedYes(t *testing.T) {
+	dir := setupDir(t)
+	before, _ := os.ReadFile(filepath.Join(dir, "config.json"))
+	// inner 2 without the typed yes: refused, nothing changes
+	c, out := newTestCLI(t, "2\ncloudy.example.org\n48081\n2\ny\ny\nno\n", testToken(t))
+	if e := c.configure(dir, ""); e == nil || !strings.Contains(e.Error(), "not confirmed") {
+		t.Fatalf("want refusal, got %v\n%s", e, out)
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, "config.json")); !bytes.Equal(before, after) || !strings.Contains(out.String(), "NOT secure") || !strings.Contains(out.String(), "can see\nthe proxy username and password") {
+		t.Fatalf("state changed or warning missing:\n%s", out)
+	}
+	// inner 2, typed yes, policy yes; then the HTTP proxy is offered: enable, default port and client name
+	c, out = newTestCLI(t, "2\ncloudy.example.org\n48081\n2\nyes\nyes\ny\n\n\n", testToken(t))
+	if e := c.configure(dir, ""); e != nil {
+		t.Fatalf("%v\n%s", e, out)
+	}
+	cfg, _ := loadAll(t, dir)
+	if p := cfg.Transports.PublicWSS; p.Inner != config.PublicWSSInnerHTTP || !p.InsecureAccepted || !cfg.Services[cfg.ServiceIndex("http")].Enabled || cfg.Services[cfg.ServiceIndex("https")].Enabled {
+		t.Fatalf("%+v", cfg.Transports.PublicWSS)
+	}
+	if !strings.Contains(out.String(), "just the HTTP proxy") {
+		t.Fatalf("carried service not named:\n%s", out)
+	}
+	file := filepath.Join(t.TempDir(), "me.json")
+	if e := c.clientExport(dir, "me-http", file, "public-wss"); e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := os.ReadFile(file)
+	var exported struct {
+		Material map[string]string `json:"material"`
+	}
+	if json.Unmarshal(raw, &exported) != nil || !strings.HasPrefix(exported.Material["gost-command"], `gost -L http://127.0.0.1:1083 -F "wss://me-http:`) || !strings.HasSuffix(exported.Material["gost-command"], `@cloudy.example.org:443?path=/ws"`) || !strings.Contains(exported.Material["public-profile"], "gost-ws-plain-http-INSECURE") {
+		t.Fatalf("export %s", raw)
+	}
+	if strings.Contains(out.String(), exported.Material["password"]) {
+		t.Fatal("the password was printed")
 	}
 }
 

@@ -34,6 +34,7 @@ var (
 	ErrPolicyUnverified     = errors.New("Cloudflare effective policy qualification required")
 	ErrCloudflareTargetPins = errors.New("Cloudflare target pins and token reference required")
 	ErrTunnelShared         = errors.New("the private and public-wss transports need two different tunnels")
+	ErrPublicWSSInsecure    = errors.New("public-wss plain HTTP inner proxy not acknowledged")
 	ErrDirectExposure       = errors.New("direct transport exposure not acknowledged")
 	ErrDirectCleartext      = errors.New("direct transport exposes http or socks without the cleartext acknowledgement")
 	ErrDirectTarget         = errors.New("direct transport settings are incomplete or invalid")
@@ -48,6 +49,7 @@ var (
 	codePolicyUnverified      = "cloudflare-policy-unverified"
 	codeCloudflareTargetPins  = "cloudflare-target-incomplete"
 	codeTunnelShared          = "cloudflare-tunnel-shared"
+	codePublicWSSInsecure     = "public-wss-insecure-unacknowledged"
 	codeDirectExposure        = "direct-exposure-unacknowledged"
 	codeDirectCleartext       = "direct-cleartext-unacknowledged"
 	codeDirectTarget          = "direct-target-incomplete"
@@ -80,6 +82,8 @@ func ErrorCode(err error) string {
 		return codeCloudflareTargetPins
 	case errors.Is(err, ErrTunnelShared):
 		return codeTunnelShared
+	case errors.Is(err, ErrPublicWSSInsecure):
+		return codePublicWSSInsecure
 	case errors.Is(err, ErrDirectExposure):
 		return codeDirectExposure
 	case errors.Is(err, ErrDirectCleartext):
@@ -107,13 +111,15 @@ func Explain(code string) string {
 	case codeTransportRequired:
 		return "A service is enabled but no transport is enabled. Enable private, public_wss or direct in the transports block, or disable the service."
 	case codeServiceUnreachable:
-		return "A service is enabled but no enabled transport offers it (public_wss carries only the https service; direct carries only the services listed under direct.services). Enable another transport or disable the service."
+		return "A service is enabled but no enabled transport offers it (public_wss carries only the https service, or the http service with inner http; direct carries only the services listed under direct.services). Enable another transport or disable the service."
 	case codePolicyUnverified:
 		return "A Cloudflare transport is enabled but its effective access policy is not qualified. Set policy_verified to true only after verifying the policy, or disable the transport."
 	case codeCloudflareTargetPins:
 		return "A Cloudflare transport needs a token reference, a 32-hex account_id and a tunnel_id."
 	case codeTunnelShared:
 		return "The private and public_wss transports name the same tunnel. Each needs its own tunnel and connector token, because the connectors of one tunnel share its traffic."
+	case codePublicWSSInsecure:
+		return "The public_wss transport has inner http: its carrier forwards to the plain HTTP proxy. That is not secure. Cloudflare terminates the outer TLS and can read the proxy username and password, the CONNECT targets and any traffic that is not itself TLS, and anyone can reach the public hostname. Set insecure_accepted to true only after understanding that, or set inner to tls."
 	case codeDirectExposure:
 		return "The direct transport publishes services outside Cloudflare, to the local network or an own VPS. Set exposure_accepted to true only after understanding that exposure, or disable the transport."
 	case codeDirectCleartext:

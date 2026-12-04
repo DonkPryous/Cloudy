@@ -15,14 +15,21 @@ import (
 // all be enabled at the same time.
 const (
 	TransportPrivate   = "private"    // Cloudflare One/WARP clients reach the virtual IP
-	TransportPublicWSS = "public-wss" // public Cloudflare hostname + GOST WebSocket carrier (https proxy only)
+	TransportPublicWSS = "public-wss" // public Cloudflare hostname + GOST WebSocket carrier (one proxy: https, or plain http)
 	TransportDirect    = "direct"     // the owner's router (lan) or own VPS (vps-relay), outside Cloudflare
 
 	DirectLAN      = "lan"
 	DirectVPSRelay = "vps-relay"
 
-	// PublicWSSPort is the port a public-wss client dials (Cloudflare's HTTPS edge).
+	// PublicWSSPort is the port a public-wss client dials (Cloudflare's HTTPS edge)
+	// and PublicWSSPath the WebSocket path of the carrier.
 	PublicWSSPort = 443
+	PublicWSSPath = "/ws"
+
+	// The proxy behind the public-wss carrier: the authenticated TLS proxy with the
+	// private CA (default), or the plain HTTP proxy (not secure, see PublicWSS.Inner).
+	PublicWSSInnerTLS  = "tls"
+	PublicWSSInnerHTTP = "http"
 )
 
 var (
@@ -52,12 +59,26 @@ type Private struct {
 	VirtualIP string `json:"virtual_ip,omitempty"`
 }
 
-// PublicWSS reaches the https service through a public hostname; CarrierPort is
-// the loopback origin port the tunnel's public hostname points at.
+// PublicWSS reaches one proxy service through a public hostname; CarrierPort is
+// the loopback origin port the tunnel's public hostname points at. Inner selects
+// the proxy behind the carrier: empty or "tls" the https service, "http" the plain
+// http service. The plain mode is not secure: Cloudflare terminates the outer TLS
+// and can read the proxy credentials, CONNECT targets and any traffic that is not
+// itself TLS. InsecureAccepted is the owner's typed acknowledgement of that.
 type PublicWSS struct {
 	Tunnel
-	Hostname    string `json:"hostname,omitempty"`
-	CarrierPort uint16 `json:"carrier_port,omitempty"`
+	Hostname         string `json:"hostname,omitempty"`
+	CarrierPort      uint16 `json:"carrier_port,omitempty"`
+	Inner            string `json:"inner,omitempty"`
+	InsecureAccepted bool   `json:"insecure_accepted,omitempty"`
+}
+
+// Service is the id of the one service the carrier forwards to.
+func (p PublicWSS) Service() string {
+	if p.Inner == PublicWSSInnerHTTP {
+		return "http"
+	}
+	return "https"
 }
 
 // Direct publishes services outside Cloudflare. Variant lan: the engine listens
@@ -202,7 +223,7 @@ func (c Config) Offering(service string) []string {
 	if t.Private.Enabled {
 		out = append(out, TransportPrivate)
 	}
-	if t.PublicWSS.Enabled && service == "https" {
+	if t.PublicWSS.Enabled && service == t.PublicWSS.Service() {
 		out = append(out, TransportPublicWSS)
 	}
 	if t.Direct.Enabled && t.Direct.Offers(service) {
@@ -323,6 +344,15 @@ func validateTransports(c Config) error {
 		}
 		if !publicHostPattern.MatchString(p.Hostname) {
 			return errors.New("public WSS requires existing DNS hostname")
+		}
+		switch p.Inner {
+		case "", PublicWSSInnerTLS:
+		case PublicWSSInnerHTTP:
+			if !p.InsecureAccepted {
+				return ErrPublicWSSInsecure
+			}
+		default:
+			return errors.New("public WSS inner must be tls or http")
 		}
 		if e := p.validate(); e != nil {
 			return e
