@@ -99,16 +99,36 @@ def retarget(value, old_ca, *, bad):
     return value
 
 
+PLAIN_COMMAND = re.compile(r'gost -L http://127\.0\.0\.1:1083 -F "(wss://([^:@/"\s]+):([A-Za-z0-9%._~-]+)@([^"\s]+))"')
+
+
+def plain_script(directory, value):
+    """Write the exported one-line plain-mode GOST command, unchanged except for the
+    local port, plus a copy with a wrong password, as /w/run.sh (no secret in argv)."""
+    if value.get("service") != "http":
+        raise ValueError("The plain WebSocket path requires an HTTP profile.")
+    command = value["material"].get("gost-command", "")
+    match = PLAIN_COMMAND.fullmatch(command)
+    if not match:
+        raise ValueError("Export a public-wss profile of the plain HTTP proxy.")
+    remote, user, _, rest = match.groups()
+    good = command.replace("127.0.0.1:1083", "127.0.0.1:28080", 1)
+    bad = f'gost -L http://127.0.0.1:28081 -F "wss://{user}:wrong-{uuid4().hex}@{rest}"'
+    script = directory / "run.sh"
+    script.write_text(f"{good} >/dev/null 2>&1 &\nexec {bad} >/dev/null 2>&1\n", encoding="utf-8", newline="\n")
+    return remote
+
+
 @contextmanager
-def container(directory, binary, image=None):
+def container(directory, binary, image=None, plain=False):
     image = image or toolchain()["GO_IMAGE"]
     if not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", image):
         raise ValueError("GOST test image must be pinned by digest.")
     name = "cloudy-public-wss-" + uuid4().hex
+    start = "exec sh /w/run.sh" if plain else "gost -C /w/good.json >/dev/null 2>&1 & exec gost -C /w/bad.json >/dev/null 2>&1"
     quiet([
         "docker", "run", "-d", "--name", name, *mount(directory, "/w", read_only=True),
-        *mount(binary, "/usr/local/bin/gost", read_only=True), image,
-        "sh", "-c", "gost -C /w/good.json >/dev/null 2>&1 & exec gost -C /w/bad.json >/dev/null 2>&1",
+        *mount(binary, "/usr/local/bin/gost", read_only=True), image, "sh", "-c", start,
     ], timeout=45)
     try:
         time.sleep(6)
